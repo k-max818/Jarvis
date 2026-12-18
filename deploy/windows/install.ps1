@@ -16,19 +16,20 @@
       4. Install uv (https://astral.sh/uv) if absent.
       5. Clone the OpenJarvis repository to $env:LOCALAPPDATA\OpenJarvis
          (override with $env:OPENJARVIS_HOME).
-      5b. Check for MSVC build tools and explain how to install them if absent - the mandatory
-         openjarvis-rust extension is compiled from source in step 6.
-      6. Run `uv sync --extra desktop --group desktop-native` so the FastAPI
-         server, speech backend, and native extension are importable.
+      6. Run `uv sync --extra desktop` so the FastAPI server and speech
+         backend can be imported. Default SQLite memory uses Python's
+         standard library, so this path does not compile the optional Rust
+         extension or require MSVC build tools.
       7. Optionally register the scheduled-task service (see
          deploy/windows/jarvis-service.ps1).
 
-    Usage (one-liner):
-      irm https://open-jarvis.github.io/OpenJarvis/install.ps1 | iex
+    Usage (from a clone of the private Jarvis repository):
+      $repo = "$env:LOCALAPPDATA\JarvisSource"
+      git clone https://github.com/k-max818/Jarvis.git $repo
+      powershell -ExecutionPolicy Bypass -File "$repo\deploy\windows\install.ps1" -Force
 
-    Usage (file invocation, supports flags):
-      irm https://open-jarvis.github.io/OpenJarvis/install.ps1 -OutFile install.ps1
-      .\install.ps1 -SkipService
+    Usage (from the cloned repository, with installer flags):
+      powershell -ExecutionPolicy Bypass -File "$repo\deploy\windows\install.ps1" -Force -SkipService
 
     Flags (when running the file directly):
       -SkipService    Don't prompt for / install the scheduled task.
@@ -284,10 +285,22 @@ if (-not (Test-Path $installRoot)) {
 $repoUrl = if ($env:OPENJARVIS_REPO_URL) {
     $env:OPENJARVIS_REPO_URL
 } else {
-    'https://github.com/open-jarvis/OpenJarvis.git'
+    'https://github.com/k-max818/Jarvis.git'
 }
 
 if (Test-Path (Join-Path $srcDir '.git')) {
+    $currentRepoUrl = (& $gitExe -C $srcDir remote get-url origin 2>$null).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $currentRepoUrl) {
+        Write-Fail "Could not read the origin URL for the existing checkout at $srcDir."
+    }
+    if ($currentRepoUrl -ne $repoUrl) {
+        if (-not $Force) {
+            Write-Fail "The existing checkout tracks $currentRepoUrl. Re-run with -Force to switch it to $repoUrl."
+        }
+        Write-Info "Force: switching origin from $currentRepoUrl to $repoUrl..."
+        & $gitExe -C $srcDir remote set-url origin $repoUrl
+        if ($LASTEXITCODE -ne 0) { Write-Fail "Could not update the origin URL" }
+    }
     if ($Force) {
         Write-Info "Force: pulling latest from $repoUrl..."
         & $gitExe -C $srcDir pull --ff-only
@@ -309,80 +322,13 @@ if (Test-Path (Join-Path $srcDir '.git')) {
 }
 
 # ---------------------------------------------------------------------------
-# 5b. MSVC build tools - required by the mandatory Rust extension
+# 6. Python dependencies (no native extension build)
 # ---------------------------------------------------------------------------
 
-# `--group desktop-native` builds openjarvis-rust from source via maturin
-# (pyproject.toml pins it to a local path; it is not published to PyPI), and
-# src/openjarvis/_rust_bridge.py raises a hard ImportError when the module is
-# missing - there is no pure-Python fallback. maturin will bootstrap a Rust
-# toolchain into a temp dir if cargo is absent, which is why this failure is
-# so confusing: cargo appears to run fine and then every build script dies at
-# `error: linker 'link.exe' not found`. The x86_64-pc-windows-msvc target
-# needs the MSVC linker, which no earlier step installs (#1060).
-function Test-MsvcLinker {
-    # Git/MSYS can put an unrelated GNU link.exe on PATH. Only Microsoft's
-    # linker satisfies the native extension's MSVC prerequisite.
-    foreach ($cmd in @(Get-Command link.exe -All -CommandType Application -ErrorAction SilentlyContinue)) {
-        $item = Get-Item -LiteralPath $cmd.Source -ErrorAction SilentlyContinue
-        if ($item -and $item.VersionInfo.CompanyName -match '^Microsoft' -and
-            $item.VersionInfo.OriginalFilename -ieq 'link.exe') {
-            return $true
-        }
-    }
-    # link.exe is only on PATH inside a Developer Command Prompt, so probe
-    # the install root via vswhere (shipped with any VS 2017+ installer).
-    if (-not ${env:ProgramFiles(x86)}) { return $false }
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (-not (Test-Path -LiteralPath $vswhere)) { return $false }
-    $found = & $vswhere -latest -products * `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-        -find 'VC\Tools\MSVC\**\bin\Host*\*\link.exe' 2>$null
-    if ($LASTEXITCODE -ne 0) { return $false }
-    foreach ($linker in $found) {
-        if (Test-Path -LiteralPath $linker -PathType Leaf) { return $true }
-    }
-    return $false
-}
-
-Write-Info "Checking MSVC build tools (needed to compile the native extension)..."
-if (Test-MsvcLinker) {
-    Write-Ok "MSVC build tools present"
-} else {
-    # Detect and instruct only. Installing the Build Tools is a multi-GB
-    # download behind a UAC prompt, which is not something an installer
-    # should start on the user's behalf without asking.
-    Write-Fail @"
-MSVC build tools not found.
-
-The next step compiles the mandatory openjarvis-rust extension, which
-needs the MSVC linker (link.exe). Without it every cargo build script
-fails with "error: linker ``link.exe`` not found".
-
-Install via winget - expect a multi-GB download and a UAC prompt:
-
-    winget install --id Microsoft.VisualStudio.2022.BuildTools ``
-        --override "--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-
---override is load-bearing: the default Build Tools install ships no
-workload at all, so VCTools has to be requested explicitly.
-
-Alternatively download "Build Tools for Visual Studio" from
-https://visualstudio.microsoft.com/downloads/ and select the
-"Desktop development with C++" workload.
-
-Then re-run this installer.
-"@
-}
-
-# ---------------------------------------------------------------------------
-# 6. uv sync --extra desktop --group desktop-native
-# ---------------------------------------------------------------------------
-
-Write-Info "Running 'uv sync --extra desktop --group desktop-native' in $srcDir (this can take a few minutes)..."
+Write-Info "Installing Python dependencies without compiling the optional Rust extension..."
 Push-Location $srcDir
 try {
-    & $uvExe sync --extra desktop --group desktop-native
+    & $uvExe sync --extra desktop
     if ($LASTEXITCODE -ne 0) {
         Write-Fail "uv sync failed with exit code $LASTEXITCODE. Check the output above."
     }
@@ -390,7 +336,6 @@ try {
     Pop-Location
 }
 Write-Ok "Dependencies installed"
-
 # ---------------------------------------------------------------------------
 # 7. Ollama - install + start + wait for daemon
 # ---------------------------------------------------------------------------

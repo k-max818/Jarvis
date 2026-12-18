@@ -4,12 +4,14 @@ Phase-1 of the native-Windows-support RFC (#298). Mirrors the Linux
 (`deploy/systemd/`) and macOS (`deploy/launchd/`) deployments — but for
 PowerShell, without WSL2 or Docker.
 
-## One-liner install
+## Install from the private fork
 
-In an elevated-or-regular PowerShell:
+In PowerShell, clone the private repository and run its installer:
 
 ```powershell
-irm https://open-jarvis.github.io/OpenJarvis/install.ps1 | iex
+$repo = "$env:LOCALAPPDATA\JarvisSource"
+git clone https://github.com/k-max818/Jarvis.git $repo
+powershell -ExecutionPolicy Bypass -File "$repo\deploy\windows\install.ps1" -Force
 ```
 
 What it does:
@@ -20,12 +22,19 @@ What it does:
 4. Installs `uv` (https://astral.sh/uv) if absent.
 5. Clones the OpenJarvis repository to `%LOCALAPPDATA%\OpenJarvis`
    (override with `$env:OPENJARVIS_HOME`).
-6. Runs `uv sync --extra desktop --group desktop-native` so the FastAPI server,
-   speech backend, and native extension are importable.
+6. Runs `uv sync --extra desktop` so the FastAPI server and speech backend
+   are available. Default SQLite memory uses Python's
+   built-in sqlite3 module, so this path does not compile the optional Rust
+   extension or require MSVC build tools.
 7. Optionally prompts to register a scheduled task that auto-starts the
    server at logon.
 
-Flags (when invoked directly rather than via `irm | iex`):
+Git must be able to access the private repository. This installer path
+leaves Smart App Control enabled. It skips the Rust
+compilation that triggered the block; unsigned desktop executables may still
+be blocked separately by Windows.
+
+Flags (when invoking the installer from your clone):
 
 | Flag | Effect |
 |------|--------|
@@ -33,18 +42,8 @@ Flags (when invoked directly rather than via `irm | iex`):
 | `-SkipService` | Don't prompt; don't register |
 | `-Force` | Re-run all steps even if already done |
 
-`irm | iex` can't pass `param()` args into a piped script string, so
-the same knobs are honored via env vars when the corresponding flag is
-absent:
-
-```powershell
-$env:OPENJARVIS_SKIP_SERVICE = '1'
-irm https://open-jarvis.github.io/OpenJarvis/install.ps1 | iex
-```
-
-The available env vars: `OPENJARVIS_SKIP_SERVICE`, `OPENJARVIS_SERVICE`,
-`OPENJARVIS_FORCE`. If you need richer control, save the script first
-(`irm ... -OutFile install.ps1; .\install.ps1 -Force`).
+For example, add `-SkipService` to the PowerShell command in the install
+steps above to avoid registering the scheduled task.
 
 ## Manual scheduled-task setup
 
@@ -105,14 +104,13 @@ To pull the latest:
 ```powershell
 cd "$env:LOCALAPPDATA\OpenJarvis\src"
 git pull --ff-only
-uv sync --extra desktop --group desktop-native
+uv sync --extra desktop
 ```
 
 Or re-run the installer with `-Force`:
 
 ```powershell
-irm https://open-jarvis.github.io/OpenJarvis/install.ps1 | iex
-# (then re-run with the file directly, passing -Force)
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\JarvisSource\deploy\windows\install.ps1" -Force
 ```
 
 ## Uninstall

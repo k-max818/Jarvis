@@ -63,11 +63,17 @@ performance on physical Windows ARM hardware.
 ## What you get
 
 - A PowerShell installer that probes prerequisites, installs `uv`,
-  clones the repo, and runs `uv sync --extra desktop --group desktop-native`.
+  clones the repo, and installs the desktop server and speech dependencies
+  without compiling the optional Rust extension. Default SQLite memory uses
+  Python's built-in sqlite3 module, so this path needs no MSVC build tools.
 - An optional Windows scheduled-task service equivalent to the systemd
   unit and launchd plist.
 - Loopback default — the service binds `127.0.0.1` so no API key is
   required.
+
+Smart App Control remains enabled. This path avoids the Rust build helper
+that was blocked during installation; unsigned desktop executables may still
+be blocked separately.
 
 ## What you need
 
@@ -82,7 +88,9 @@ performance on physical Windows ARM hardware.
 In any PowerShell:
 
 ```powershell
-irm https://open-jarvis.github.io/OpenJarvis/install.ps1 | iex
+$repo = "$env:LOCALAPPDATA\JarvisSource"
+git clone https://github.com/k-max818/Jarvis.git $repo
+powershell -ExecutionPolicy Bypass -File "$repo\deploy\windows\install.ps1" -Force
 ```
 
 The installer will:
@@ -93,7 +101,8 @@ The installer will:
 4. Install `uv` if absent (via the official `astral.sh/uv` PowerShell
    installer).
 5. Clone the repo to `%LOCALAPPDATA%\OpenJarvis\src`.
-6. Run `uv sync --extra desktop --group desktop-native`.
+6. Run `uv sync --extra desktop`. The default SQLite memory backend uses
+   Python sqlite3; this path does not require Rust or MSVC build tools.
 7. Prompt to register the scheduled-task service (skip with
    `-SkipService`).
 
