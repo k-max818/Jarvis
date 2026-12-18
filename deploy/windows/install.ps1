@@ -442,7 +442,7 @@ $shimContent = @"
 @echo off
 setlocal
 set "SRC=%~dp0..\src"
-uv run --project "%SRC%" jarvis %*
+uv run --project "%SRC%" python -m openjarvis.cli %*
 "@
 Set-Content -Path $shimPath -Value $shimContent -Encoding ASCII
 
