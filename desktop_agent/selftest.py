@@ -20,6 +20,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+import actions  # noqa: E402
 from jarvis_desktop import (  # noqa: E402
     CHUNK,
     KEY_FILE,
@@ -67,12 +68,40 @@ def check_vision(agent: JarvisDesktop) -> bool:
     return ok
 
 
+def check_actions() -> None:
+    """Phase 3 parsing and resolution; nothing is launched (startfile is faked)."""
+    p = actions.parse
+    assert p("Open Chrome and Word.") == actions.Intent("open", ["chrome", "word"])
+    assert p("Hey Jarvis, can you please open up my downloads folder?").targets == ["downloads folder"]
+    assert p("Go to github.com.").targets == ["github.com"]
+    assert p("Find my resume PDF.") == actions.Intent("find", ["resume pdf"])
+    assert p("Summarize what I copied.").kind == "summarize_clipboard"
+    assert p("Summarize the file meeting notes").targets == ["meeting notes"]
+    for q in ["How do I open a PDF?", "What's on my screen?", "Summarize this page", "Open this file",
+              "Tell me a joke", "What is the capital of France?"]:
+        assert p(q) is None, q
+
+    launched: list[str] = []
+    reply = actions.run(p("open chrome, word and notepad"), lambda *_: "", launched.append)
+    assert len(launched) == 3 and reply.startswith("Opening Google Chrome, Word and Notepad"), reply
+    launched.clear()
+    reply = actions.run(p("open the command prompt"), lambda *_: "", launched.append)
+    assert not launched and "won't open" in reply, reply
+    reply = actions.run(p("open zzqx nonexistent thing"), lambda *_: "", launched.append)
+    assert not launched and "couldn't find" in reply, reply
+    assert actions.run(p("open downloads"), lambda *_: "", launched.append) == "Opening your downloads folder."
+    assert all(actions.inside_user_folders(r) for r in actions.user_roots())
+    assert not actions.inside_user_folders(actions.Path("C:/Windows/System32/cmd.exe"))
+    print("PASS  laptop actions (parsing, app matching, safety)")
+
+
 def main() -> int:
     assert for_speech("**Hi** `there`") == "Hi there"
     for q in ["What's on my screen?", "whats this", "What does this error mean?", "Read this for me"]:
         assert wants_screen(q), q
     for q in ["What is the capital of France?", "Tell me a joke", "What is two plus two?"]:
         assert not wants_screen(q), q
+    check_actions()
     agent = JarvisDesktop(
         "http://127.0.0.1:8000", KEY_FILE.read_text().strip(), "qwen3.5:2b", "bm_george", 0.5
     )

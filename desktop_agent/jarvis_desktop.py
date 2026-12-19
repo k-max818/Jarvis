@@ -28,6 +28,7 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
+import actions
 from openjarvis.speech.voice_io import record_until_silence
 
 SAMPLE_RATE = 16000
@@ -40,8 +41,14 @@ SYSTEM_PROMPT = (
     "You are Jarvis, a calm, helpful voice assistant on the user's laptop. "
     "Your reply is spoken aloud, so answer in one to three short sentences, "
     "with no lists, markdown or emoji. "
-    "You cannot open apps, websites or files or change anything on the laptop yet; "
-    "if asked to, say plainly that you can't do that yet. Never claim to have done it."
+    "Opening apps, websites, folders and files, finding files and summarizing are done "
+    "by the laptop before a request reaches you. If you are asked to open, find, move, "
+    "delete or change something, it was not done: say you didn't catch which app, site "
+    "or file they meant, or that you can't do that yet. Never claim to have done it."
+)
+SUMMARY_PROMPT = (
+    "You are Jarvis, a voice assistant. Summarize the text the user gives you in two or "
+    "three short spoken sentences: the main point first, no lists or markdown."
 )
 
 # shortcut: keyword routing, not model-based intent; upgrade when a bigger model can pick tools.
@@ -166,6 +173,29 @@ class JarvisDesktop:
         self.last_turn = time.time()
         return reply
 
+    def summarize(self, text: str, label: str) -> str:
+        """One-off summary; kept out of the chat history so long text doesn't crowd it."""
+        r = self.http.post(
+            "/v1/chat/completions",
+            json={
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": SUMMARY_PROMPT},
+                    {"role": "user", "content": f"Summarize {label}:\n\n{text}"},
+                ],
+                "stream": False,
+                "max_tokens": 200,
+            },
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"] or ""
+
+    def respond(self, text: str) -> str:
+        """Laptop action, screen question, or plain chat, in that order."""
+        if intent := actions.parse(text):
+            return actions.run(intent, self.summarize)
+        return self.answer_about_screen(text) if wants_screen(text) else self.chat(text)
+
     def look(self, question: str, image_b64: str) -> str:
         """Answer a question about a screenshot with the local vision model."""
         if time.time() - self.last_turn > HISTORY_IDLE_RESET_S:
@@ -251,7 +281,7 @@ class JarvisDesktop:
             self.set_state("idle", "heard nothing")
             return
         self.set_state("thinking", f"you: {text}")
-        reply = self.answer_about_screen(text) if wants_screen(text) else self.chat(text)
+        reply = self.respond(text)
         if self.muted.is_set():
             return
         self.set_state("speaking", f"jarvis: {reply}")

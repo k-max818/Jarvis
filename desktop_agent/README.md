@@ -24,6 +24,30 @@ It takes about 20 seconds to start. A tray icon appears:
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
 Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
 
+## Open, find and summarize
+
+Jarvis carries these out on the laptop itself (the AI model never decides it
+"did" something), then tells you what actually happened:
+
+- "Hey Jarvis, open Chrome and Word." Any app in the Start menu, plus
+  Notepad, Calculator, Settings and Paint.
+- "Hey Jarvis, open my downloads folder." Desktop, Documents, Downloads,
+  Pictures, Music or Videos.
+- "Hey Jarvis, go to github.com." Any website by name, or Google, Gmail,
+  YouTube, GitHub, ChatGPT, Reddit, Netflix.
+- "Hey Jarvis, open my resume." With no app by that name, it opens the newest
+  matching document, picture or video in your folders.
+- "Hey Jarvis, find my resume PDF." It says what it found and prints the full
+  paths in the console.
+- "Hey Jarvis, summarize what I copied." Summarizes the text on the clipboard.
+- "Hey Jarvis, summarize the file meeting notes." Summarizes a .txt, .md,
+  .docx, .pdf or .csv file.
+
+Safety: nothing is changed, moved or deleted. There is no shell. Terminals,
+PowerShell, admin tools and uninstallers are refused. Files are searched and
+opened only in your own folders (Desktop, Documents, Downloads, Pictures,
+Music, Videos, OneDrive), and programs or scripts there are never opened.
+
 ## Ask about your screen
 
 Questions that mention the screen or "this" go to the vision model with a
@@ -33,8 +57,8 @@ screenshot, for example:
 - "Hey Jarvis, what does this error mean?"
 - "Hey Jarvis, read this for me."
 
-Jarvis says "Let me take a look" and answers when the model is done. On this
-laptop's CPU that takes **30-80 seconds**. The screenshot is taken only for
+Jarvis says "Let me take a look" and answers when the model is done. That
+takes **about 45 seconds** on this laptop's Arc GPU. The screenshot is taken only for
 these questions, kept in memory, sent only to Ollama on this PC, and never saved.
 
 `qwen3.5:2b` reads large, clear text well (dialogs, error messages) but can
@@ -46,6 +70,9 @@ more accurate.
 - Wakes too easily: `-Threshold 0.7`. Misses you: `-Threshold 0.35`.
 - Other voice: `-Voice bm_lewis` (any Kokoro voice ID).
 - See what it hears: `-Console` prints each step instead of using the tray.
+- Wrong microphone: `-Mic "Microphone Array"` (any part of its name). By
+  default Jarvis uses the Windows default mic, or the first mic that sends sound
+  if that one is silent.
 
 ## Privacy
 
@@ -59,5 +86,6 @@ go to the local Ollama.
 
 `.venv\Scripts\python.exe desktop_agent\selftest.py` has Kokoro say "Hey Jarvis"
 and a few other phrases, checks the wake word fires only on the right ones, and
-sends one question through transcription and chat. Add `--vision` to also
+sends one question through transcription and chat. It also checks how open,
+find and summarize requests are understood, without opening anything. Add `--vision` to also
 check that it reads a test error dialog correctly (about 30 seconds).
