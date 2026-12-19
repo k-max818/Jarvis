@@ -57,9 +57,15 @@ def parse(text: str) -> tuple[str, str] | None:
 class Memory:
     def __init__(self, path: Path = MEMORY_FILE) -> None:
         self.path = path
-        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        self.profile: dict[str, str] = data.get("profile", {})
-        self.facts: list[dict[str, str]] = data.get("facts", [])
+        self.profile: dict[str, str] = {}
+        self.facts: list[dict[str, str]] = []
+        self.load()
+
+    def load(self) -> None:
+        """Re-read the file: Jarvis Desktop and the server (phone) both write it."""
+        data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+        self.profile = data.get("profile", {})
+        self.facts = data.get("facts", [])
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,13 +76,16 @@ class Memory:
     # -- get to know you ---------------------------------------------------
     @property
     def needs_onboarding(self) -> bool:
+        self.load()
         return "_onboarded" not in self.profile
 
     def set_answer(self, key: str, answer: str) -> None:
+        self.load()
         self.profile[key] = answer.strip()
         self.save()
 
     def finish_onboarding(self) -> None:
+        self.load()
         self.profile["_onboarded"] = date.today().isoformat()
         self.save()
 
@@ -89,11 +98,13 @@ class Memory:
 
     # -- facts -------------------------------------------------------------
     def remember(self, fact: str) -> None:
+        self.load()
         self.facts.append({"text": fact, "added": date.today().isoformat()})
         self.save()
 
     def forget(self, topic: str) -> list[str]:
         """Remove facts mentioning every key word of the topic; return what was removed."""
+        self.load()
         words = [w for w in normalize(topic).split() if w not in _STOPWORDS] or normalize(topic).split()
         gone = [f for f in self.facts if all(w in normalize(f["text"]) for w in words)]
         if gone:
@@ -103,6 +114,7 @@ class Memory:
 
     def context(self) -> str:
         """What Jarvis knows about the user, for the system prompt."""
+        self.load()
         lines = [f"{LABELS[k]}: {v}" for k, v in self.profile.items() if k in LABELS and v]
         lines += [f"Noted {f['added']}: {f['text']}" for f in self.facts[-MAX_FACTS_IN_PROMPT:]]
         return "\n".join(lines)

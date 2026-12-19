@@ -24,6 +24,22 @@ only. Nothing listens on the Wi-Fi.
   On the phone, "Add to Home Screen" makes it open like an app.
 - **On this PC:** http://127.0.0.1:8000 also works.
 
+## Control the laptop from your phone
+
+Messages from the app go through the same brain as Jarvis Desktop
+(`/v1/jarvis/chat`), so from anywhere on Tailscale you can type or say:
+
+- "Find my resume PDF." Jarvis replies with what he found on the laptop.
+- "Summarize the file meeting notes." / "Summarize what I copied."
+- "Open my downloads folder." Opens it on the laptop's screen.
+- "What's on my screen?" Reads the laptop's screen (about 45 seconds).
+- "Remember that ..." / "Forget about ...". Shared with Jarvis Desktop.
+
+The same safety rules apply: nothing is changed or deleted, there is no
+shell, and only your own folders are searched. The laptop must be on, awake,
+signed in and online, with `jarvis-phone-server.ps1` running. Set Windows'
+sleep to "Never" when plugged in if you leave it in your dorm.
+
 ## Develop the app
 
 ```powershell

@@ -83,7 +83,8 @@ async function call(s: Settings, path: string, init: RequestInit): Promise<Respo
 }
 
 async function askJarvis(s: Settings, history: Msg[]): Promise<string> {
-  const res = await call(s, '/v1/chat/completions', {
+  // Goes through Jarvis's brain on the laptop: memory, open/find/summarize, then chat.
+  const res = await call(s, '/v1/jarvis/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // React Native fetch cannot stream response bodies, so ask for one reply.

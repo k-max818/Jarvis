@@ -69,6 +69,8 @@ if ($ShowKey) { Write-Host "API key (paste into the app's Settings): $key" }
 $env:OPENJARVIS_API_KEY = $key
 # Only the Expo dev server (npx expo start) needs CORS; the served app is same-origin.
 $env:OPENJARVIS_CORS_ORIGINS = 'http://localhost:8081,http://127.0.0.1:8081'
+# Phone app commands (open, find, summarize, memory) run through Jarvis Desktop's brain.
+$env:JARVIS_DESKTOP_AGENT = Join-Path $repo 'desktop_agent'
 
 if ($url) { Write-Host "Jarvis: $url  (phone + laptop, Tailscale on)" }
 Write-Host "Local:  http://127.0.0.1:$Port  (Ctrl+C to stop)"

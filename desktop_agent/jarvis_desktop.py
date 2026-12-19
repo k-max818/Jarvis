@@ -15,7 +15,6 @@ before that.
 from __future__ import annotations
 
 import argparse
-import base64
 import io
 import re
 import threading
@@ -30,65 +29,18 @@ import soundfile as sf
 
 import actions
 import memory as mem
+from brain import (  # noqa: F401  (re-exported for selftest)
+    SCREEN_WIDTH,
+    Brain,
+    capture_screen_jpeg_b64,
+    wants_screen,
+)
 from openjarvis.speech.voice_io import record_until_silence
 
 SAMPLE_RATE = 16000
 CHUNK = 1280  # 80 ms, the frame size openWakeWord expects
 WAKE_MODEL = "hey_jarvis"
-HISTORY_TURNS = 10
-HISTORY_IDLE_RESET_S = 5 * 60
 KEY_FILE = Path.home() / ".openjarvis" / "api-key.txt"
-PERSONA = (
-    "You are Jarvis, the user's personal AI assistant on their laptop. Speak like a "
-    "refined British butler: calm, precise, courteous, with a light dry wit. Address the "
-    "user as \"{address}\". Your reply is spoken aloud, so answer in one to three short "
-    "sentences, with no lists, markdown or emoji. Use what you know about the user when "
-    "it helps, without reciting it unprompted; if you don't know something about them, "
-    "say so instead of guessing. Your name is simply Jarvis: never call yourself "
-    "OpenJarvis or talk about the software you run on unless asked. "
-    "Opening apps, websites, folders and files, finding files and summarizing are done "
-    "by the laptop before a request reaches you. If you are asked to open, find, move, "
-    "delete or change something, it was not done: say you didn't catch which app, site "
-    "or file they meant, or that you can't do that yet. Never claim to have done it."
-)
-SUMMARY_PROMPT = (
-    "You are Jarvis, a voice assistant. Summarize the text the user gives you in two or "
-    "three short spoken sentences: the main point first, no lists or markdown."
-)
-
-# shortcut: keyword routing, not model-based intent; upgrade when a bigger model can pick tools.
-SCREEN_QUESTION = re.compile(
-    r"\b(screen|display|monitor|this (page|error|message|window|code|email|document|chart|"
-    r"image|picture|photo|site|website|app|file|text|tab)|what am i (looking at|doing|seeing|"
-    r"reading)|what('?s| is) (this|that)|read (this|that|it)|look at (this|that))\b",
-    re.I,
-)
-VISION_PROMPT = (
-    "You are Jarvis, a voice assistant. The image is a screenshot of the user's screen "
-    "right now. Answer their question about it in one to three short spoken sentences, "
-    "no lists or markdown. Only describe what you can actually read; if text is too "
-    "small or unclear, say so instead of guessing."
-)
-# Smaller is faster, but qwen3.5:2b invents details below ~1280px on busy screens.
-SCREEN_WIDTH = 1280
-NUM_CTX = 16384  # match the server's Ollama context so the model is not reloaded
-
-
-def wants_screen(text: str) -> bool:
-    return bool(SCREEN_QUESTION.search(text))
-
-
-def capture_screen_jpeg_b64(width: int = SCREEN_WIDTH) -> str:
-    """Primary monitor, scaled down, JPEG, base64. Kept in memory only."""
-    from PIL import Image, ImageGrab
-
-    img = ImageGrab.grab().convert("RGB")
-    if img.width > width:
-        img = img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=85)
-    return base64.b64encode(buf.getvalue()).decode()
-
 
 States = ("idle", "listening", "thinking", "speaking", "muted", "error")
 
@@ -108,7 +60,9 @@ def for_speech(text: str) -> str:
     return re.sub(r"[*_#`>|]", "", text).strip()
 
 
-class JarvisDesktop:
+class JarvisDesktop(Brain):
+    """Brain plus the voice loop: wake word, microphone, speaker and tray."""
+
     def __init__(
         self,
         server: str,
@@ -122,24 +76,13 @@ class JarvisDesktop:
     ) -> None:
         from openwakeword.model import Model
 
+        super().__init__(server, api_key, model, ollama_url, screen_width)
         self.wake = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
-        self.http = httpx.Client(
-            base_url=server.rstrip("/"),
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=httpx.Timeout(300, connect=5),
-        )
-        self.model = model
-        self.screen_width = screen_width
-        # The server's chat API takes text only, so screen questions go to Ollama directly.
-        self.ollama = httpx.Client(base_url=ollama_url, timeout=httpx.Timeout(300, connect=5))
         self.voice = voice
         self.threshold = threshold
         self.on_state = on_state
         self.muted = threading.Event()
         self.stopping = threading.Event()
-        self.history: list[dict] = []
-        self.memory = mem.Memory()
-        self.last_turn = 0.0
 
     # -- state -------------------------------------------------------------
     def set_state(self, state: str, detail: str = "") -> None:
@@ -159,104 +102,18 @@ class JarvisDesktop:
         r.raise_for_status()
         return (r.json().get("text") or "").strip()
 
-    def chat(self, text: str) -> str:
-        if time.time() - self.last_turn > HISTORY_IDLE_RESET_S:
-            self.history = []
-        self.history.append({"role": "user", "content": text})
-        self.history = self.history[-HISTORY_TURNS * 2 :]
-        r = self.http.post(
-            "/v1/chat/completions",
-            json={
-                "model": self.model,
-                "messages": [{"role": "system", "content": self.system_prompt()}, *self.history],
-                "stream": False,
-                "max_tokens": 300,
-            },
-        )
-        r.raise_for_status()
-        reply = r.json()["choices"][0]["message"]["content"] or ""
-        self.history.append({"role": "assistant", "content": reply})
-        self.last_turn = time.time()
-        return reply
+    def onboard(self) -> str:
+        self.get_to_know(only_missing=False)
+        return ""
 
-    def summarize(self, text: str, label: str) -> str:
-        """One-off summary; kept out of the chat history so long text doesn't crowd it."""
-        r = self.http.post(
-            "/v1/chat/completions",
-            json={
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": SUMMARY_PROMPT},
-                    {"role": "user", "content": f"Summarize {label}:\n\n{text}"},
-                ],
-                "stream": False,
-                "max_tokens": 200,
-            },
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"] or ""
-
-    def system_prompt(self) -> str:
-        prompt = PERSONA.format(address=self.memory.address)
-        if known := self.memory.context():
-            prompt += "\n\nWhat you know about the user:\n" + known
-        return prompt
-
-    def respond(self, text: str) -> str:
-        """Memory command, laptop action, screen question, or plain chat, in that order."""
-        if cmd := mem.parse(text):
-            kind, arg = cmd
-            if kind == "onboard":
-                self.get_to_know(only_missing=False)
-                return ""
-            if kind == "remember":
-                self.memory.remember(arg)
-                return f"Noted, {self.memory.address}. I'll remember that."
-            gone = self.memory.forget(arg)
-            if not gone:
-                return f"I don't have anything noted about {arg}, {self.memory.address}."
-            return f"Done. I've forgotten {len(gone)} note{'s' if len(gone) > 1 else ''} about {arg}."
-        if intent := actions.parse(text):
-            return actions.run(intent, self.summarize)
-        return self.answer_about_screen(text) if wants_screen(text) else self.chat(text)
-
-    def look(self, question: str, image_b64: str) -> str:
-        """Answer a question about a screenshot with the local vision model."""
-        if time.time() - self.last_turn > HISTORY_IDLE_RESET_S:
-            self.history = []
-        r = self.ollama.post(
-            "/api/chat",
-            json={
-                "model": self.model,
-                "stream": False,
-                "think": False,
-                "options": {"num_ctx": NUM_CTX, "num_predict": 200},
-                "messages": [
-                    {"role": "system", "content": VISION_PROMPT},
-                    *self.history,
-                    {"role": "user", "content": question, "images": [image_b64]},
-                ],
-            },
-        )
-        r.raise_for_status()
-        reply = r.json()["message"]["content"] or ""
-        # Keep the exchange as text so follow-ups ("and the second line?") have context.
-        self.history += [
-            {"role": "user", "content": f"(about my screen) {question}"},
-            {"role": "assistant", "content": reply},
-        ]
-        self.history = self.history[-HISTORY_TURNS * 2 :]
-        self.last_turn = time.time()
-        return reply
-
-    def answer_about_screen(self, question: str) -> str:
+    def answer_about_screen(self, question: str, history: list[dict] | None = None) -> str:
         """Screenshot now, then say a quick acknowledgement while the model reads it."""
         image = capture_screen_jpeg_b64(self.screen_width)
         result: dict = {}
 
         def work() -> None:
             try:
-                result["reply"] = self.look(question, image)
+                result["reply"] = self.look(question, image, history)
             except Exception as e:  # re-raised on the caller's thread
                 result["error"] = e
 

@@ -42,7 +42,7 @@ Everything is stored only on this laptop, in
 `%USERPROFILE%\.openjarvis\jarvis-memory.json` (plain JSON you can read or
 edit). Delete the file to make him start over. It is never put in the
 repository and is only sent to the local Jarvis server and Ollama. The phone
-app doesn't use this memory yet.
+app shares the same memory and commands (see `mobile/README.md`).
 
 ## Open, find and summarize
 
