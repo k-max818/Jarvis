@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -13,34 +12,59 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
+import * as Speech from 'expo-speech';
+import { File } from 'expo-file-system';
+import { ArrowUp, Mic, Square } from 'lucide-react-native';
+import { Glass } from './components/Glass';
+import { Colors, margin, minTarget, radius, space, type } from './theme/tokens';
+import { useTheme } from './theme/useTheme';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
-type Settings = { url: string; apiKey: string; model: string };
+type Settings = { url: string; apiKey: string; model: string; voice: boolean };
+type Phase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
 const SETTINGS_KEY = 'jarvis.settings';
-const DEFAULTS: Settings = { url: 'http://100.125.52.112:8000', apiKey: '', model: 'qwen3.5:2b' };
+const DEFAULTS: Settings = {
+  url: 'http://100.125.52.112:8000',
+  apiKey: '',
+  model: 'qwen3.5:2b',
+  voice: true,
+};
 // A small model on a laptop CPU can take minutes for a long answer.
 const TIMEOUT_MS = 5 * 60 * 1000;
+const PHASE_LABEL: Record<Phase, string> = {
+  idle: '',
+  listening: 'Listening… tap the mic to stop',
+  transcribing: 'Transcribing…',
+  thinking: 'Thinking…',
+  speaking: 'Speaking…',
+};
 
-async function askJarvis(s: Settings, history: Msg[]): Promise<string> {
+const baseUrl = (s: Settings) => s.url.replace(/\/+$/, '');
+
+// Turn network failures into plain-language messages.
+async function call(s: Settings, path: string, init: RequestInit): Promise<Response> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(`${s.url.replace(/\/+$/, '')}/v1/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.apiKey}` },
-      // React Native fetch cannot stream response bodies, so ask for one reply.
-      body: JSON.stringify({ model: s.model, messages: history, stream: false }),
+    const res = await fetch(`${baseUrl(s)}${path}`, {
+      ...init,
+      headers: { ...(init.headers as object), Authorization: `Bearer ${s.apiKey}` },
       signal: ctrl.signal,
     });
-    if (res.status === 401) throw new Error('Wrong or missing API key. Check settings.');
-    if (!res.ok) throw new Error(`Server error ${res.status}: ${await res.text()}`);
-    const data = await res.json();
-    return data?.choices?.[0]?.message?.content ?? '(empty reply)';
+    if (res.status === 401) throw new Error('Wrong or missing API key. Check Settings.');
+    if (!res.ok) throw new Error(`Jarvis had a problem (${res.status}). Try again.`);
+    return res;
   } catch (e: any) {
     if (e?.name === 'AbortError') throw new Error('Jarvis took too long to answer.');
     if (e instanceof TypeError) {
-      throw new Error('Cannot reach Jarvis. Is the server running and Tailscale on?');
+      throw new Error("I can't reach the server right now. Is it running and Tailscale on?");
     }
     throw e;
   } finally {
@@ -48,14 +72,48 @@ async function askJarvis(s: Settings, history: Msg[]): Promise<string> {
   }
 }
 
+async function askJarvis(s: Settings, history: Msg[]): Promise<string> {
+  const res = await call(s, '/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    // React Native fetch cannot stream response bodies, so ask for one reply.
+    body: JSON.stringify({ model: s.model, messages: history, stream: false }),
+  });
+  const data = await res.json();
+  return data?.choices?.[0]?.message?.content ?? '(empty reply)';
+}
+
+// Sends a recording to the server's speech-to-text (faster-whisper).
+async function transcribe(s: Settings, uri: string): Promise<string> {
+  const form = new FormData();
+  if (Platform.OS === 'web') {
+    const blob = await (await fetch(uri)).blob();
+    form.append('file', blob, 'speech.webm');
+  } else {
+    // Expo's fetch rejects React Native's { uri, name, type } parts
+    // ("Unsupported FormDataPart implementation"); expo-file-system's File is a real Blob.
+    form.append('file', new File(uri) as unknown as Blob, 'speech.m4a');
+  }
+  const res = await call(s, '/v1/speech/transcribe', { method: 'POST', body: form });
+  return ((await res.json())?.text ?? '').trim();
+}
+
+// Markdown symbols read badly out loud.
+const forSpeech = (text: string) =>
+  text.replace(/```[\s\S]*?```/g, ' code block ').replace(/[*_#`>|]/g, '').trim();
+
 export default function App() {
+  const { scheme, c } = useTheme();
+  const styles = useMemo(() => makeStyles(c), [c]);
   const [settings, setSettings] = useState<Settings>(DEFAULTS);
   const [showSettings, setShowSettings] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState('');
   const list = useRef<FlatList<Msg>>(null);
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const busy = phase === 'transcribing' || phase === 'thinking';
 
   useEffect(() => {
     AsyncStorage.getItem(SETTINGS_KEY).then((raw) => {
@@ -65,119 +123,240 @@ export default function App() {
     });
   }, []);
 
-  const saveSettings = async () => {
-    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    setShowSettings(false);
+  const saveSettings = async (next = settings) => {
+    setSettings(next);
+    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   };
 
-  const send = async () => {
-    const text = input.trim();
+  const speak = (text: string) => {
+    if (!settings.voice) return setPhase('idle');
+    setPhase('speaking');
+    Speech.speak(forSpeech(text), {
+      onDone: () => setPhase('idle'),
+      onStopped: () => setPhase('idle'),
+      onError: () => setPhase('idle'),
+    });
+  };
+
+  const send = async (raw = input) => {
+    const text = raw.trim();
     if (!text || busy) return;
+    Speech.stop();
     const history: Msg[] = [...messages, { role: 'user', content: text }];
     setMessages(history);
     setInput('');
     setError('');
-    setBusy(true);
+    setPhase('thinking');
     try {
       const reply = await askJarvis(settings, history);
       setMessages([...history, { role: 'assistant', content: reply }]);
+      speak(reply);
     } catch (e: any) {
       setError(e.message ?? String(e));
-    } finally {
-      setBusy(false);
+      setPhase('idle');
     }
   };
 
+  const toggleMic = async () => {
+    setError('');
+    try {
+      if (phase === 'listening') {
+        await recorder.stop();
+        // Release the mic so Jarvis's voice plays through the speaker, not the earpiece.
+        await setAudioModeAsync({ allowsRecording: false });
+        const uri = recorder.uri ?? recorder.getStatus().url;
+        if (!uri) throw new Error('The recording was not saved. Try again.');
+        setPhase('transcribing');
+        const text = await transcribe(settings, uri);
+        if (!text) {
+          setError("I didn't catch that. Try again.");
+          return setPhase('idle');
+        }
+        setPhase('idle');
+        await send(text);
+        return;
+      }
+      Speech.stop();
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) return setError('Microphone access is off. Allow it in your settings.');
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      setPhase('listening');
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+      setPhase('idle');
+    }
+  };
+
+  const header = (
+    <View style={styles.headerRow}>
+      <Text style={styles.title} accessibilityRole="header">
+        Jarvis
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={showSettings ? 'Close settings' : 'Settings'}
+        onPress={() => setShowSettings((v) => !v)}
+        style={styles.headerBtn}
+      >
+        <Text style={styles.headerBtnText}>{showSettings ? 'Done' : 'Settings'}</Text>
+      </Pressable>
+    </View>
+  );
+  const status = error || PHASE_LABEL[phase];
+  const iconColor = c.labelPrimary;
+
   return (
     <SafeAreaView style={styles.root}>
-      <StatusBar style="light" />
-      <View style={styles.header}>
-        <Text style={styles.title}>Jarvis</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Settings"
-          onPress={() => setShowSettings((v) => !v)}
-          style={styles.headerBtn}
-        >
-          <Text style={styles.headerBtnText}>{showSettings ? 'Close' : 'Settings'}</Text>
-        </Pressable>
-      </View>
-
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
       {showSettings ? (
-        <View style={styles.settings}>
-          <Text style={styles.label}>Server URL</Text>
-          <TextInput
-            style={styles.field}
-            value={settings.url}
-            onChangeText={(url) => setSettings({ ...settings, url })}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-          />
-          <Text style={styles.label}>API key</Text>
-          <TextInput
-            style={styles.field}
-            value={settings.apiKey}
-            onChangeText={(apiKey) => setSettings({ ...settings, apiKey: apiKey.trim() })}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-          />
-          <Text style={styles.label}>Model</Text>
-          <TextInput
-            style={styles.field}
-            value={settings.model}
-            onChangeText={(model) => setSettings({ ...settings, model })}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          <Pressable accessibilityRole="button" style={styles.sendBtn} onPress={saveSettings}>
-            <Text style={styles.sendText}>Save</Text>
-          </Pressable>
-        </View>
+        <>
+          {header}
+          <View style={styles.settings}>
+            <Text style={styles.label}>Server URL</Text>
+            <TextInput
+              style={styles.field}
+              value={settings.url}
+              onChangeText={(url) => setSettings({ ...settings, url })}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <Text style={styles.label}>API key</Text>
+            <TextInput
+              style={styles.field}
+              value={settings.apiKey}
+              onChangeText={(apiKey) => setSettings({ ...settings, apiKey: apiKey.trim() })}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+            />
+            <Text style={styles.label}>Model</Text>
+            <TextInput
+              style={styles.field}
+              value={settings.model}
+              onChangeText={(model) => setSettings({ ...settings, model })}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityState={{ checked: settings.voice }}
+              style={styles.row}
+              onPress={() => setSettings({ ...settings, voice: !settings.voice })}
+            >
+              <Text style={styles.rowText}>Read replies aloud</Text>
+              <Text style={[styles.rowValue, settings.voice && { color: c.success }]}>
+                {settings.voice ? 'On' : 'Off'}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.primaryBtn}
+              onPress={async () => {
+                await saveSettings();
+                setShowSettings(false);
+              }}
+            >
+              <Text style={styles.primaryText}>Save</Text>
+            </Pressable>
+          </View>
+        </>
       ) : (
         <KeyboardAvoidingView
           style={styles.flex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          // Expo SDK 58 runs edge-to-edge on Android, so the window no longer resizes for
+          // the keyboard by itself; padding keeps the input above it on both platforms.
+          behavior={Platform.OS === 'web' ? undefined : 'padding'}
         >
-          <FlatList
-            ref={list}
-            style={styles.flex}
-            contentContainerStyle={styles.list}
-            data={messages}
-            keyExtractor={(_, i) => String(i)}
-            onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
-            ListEmptyComponent={<Text style={styles.empty}>Ask Jarvis anything.</Text>}
-            renderItem={({ item }) => (
-              <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.bot]}>
-                <Text style={styles.bubbleText} selectable>
-                  {item.content}
-                </Text>
-              </View>
-            )}
-          />
-          {busy && <ActivityIndicator style={styles.spinner} color="#7dd3fc" />}
-          {!!error && <Text style={styles.error}>{error}</Text>}
-          <View style={styles.inputRow}>
-            <TextInput
-              style={[styles.field, styles.flex]}
-              value={input}
-              onChangeText={setInput}
-              placeholder="Message Jarvis"
-              placeholderTextColor="#64748b"
-              onSubmitEditing={send}
-              returnKeyType="send"
-              editable={!busy}
+          {/* Content scrolls under the floating glass header and input bar. */}
+          <View style={styles.flex}>
+            <FlatList
+              ref={list}
+              style={styles.flex}
+              contentContainerStyle={styles.list}
+              data={messages}
+              keyExtractor={(_, i) => String(i)}
+              keyboardShouldPersistTaps="handled"
+              onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
+              ListEmptyComponent={
+                <Text style={styles.empty}>Type or tap the mic to talk to Jarvis.</Text>
+              }
+              renderItem={({ item }) => (
+                <View style={[styles.bubble, item.role === 'user' ? styles.user : styles.bot]}>
+                  <Text
+                    style={[styles.bubbleText, item.role === 'user' && { color: c.onAccent }]}
+                    selectable
+                  >
+                    {item.content}
+                  </Text>
+                </View>
+              )}
             />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send"
-              style={[styles.sendBtn, busy && styles.disabled]}
-              onPress={send}
-              disabled={busy}
-            >
-              <Text style={styles.sendText}>Send</Text>
-            </Pressable>
+            <Glass style={styles.headerGlass}>{header}</Glass>
+            <View style={styles.dock} pointerEvents="box-none">
+              {!!status && (
+                <Glass style={styles.statusPill}>
+                  <Text
+                    style={[styles.status, !!error && { color: c.danger }]}
+                    accessibilityLiveRegion="polite"
+                  >
+                    {status}
+                  </Text>
+                </Glass>
+              )}
+              <Glass style={styles.inputBar}>
+                <TextInput
+                  style={styles.input}
+                  value={input}
+                  onChangeText={setInput}
+                  placeholder="Ask Jarvis anything…"
+                  placeholderTextColor={c.labelSecondary}
+                  onSubmitEditing={() => send()}
+                  returnKeyType="send"
+                  editable={!busy && phase !== 'listening'}
+                />
+                {phase === 'speaking' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Stop speaking"
+                    style={styles.roundBtn}
+                    onPress={() => Speech.stop()}
+                  >
+                    <Square size={16} color={iconColor} fill={iconColor} />
+                  </Pressable>
+                ) : input.trim() ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Send"
+                    style={[styles.roundBtn, styles.accentBtn, busy && styles.disabled]}
+                    onPress={() => send()}
+                    disabled={busy}
+                  >
+                    <ArrowUp size={22} color={c.onAccent} strokeWidth={2.5} />
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={phase === 'listening' ? 'Stop recording' : 'Talk to Jarvis'}
+                    style={[
+                      styles.roundBtn,
+                      phase === 'listening' && { backgroundColor: c.danger },
+                      busy && styles.disabled,
+                    ]}
+                    onPress={toggleMic}
+                    disabled={busy}
+                  >
+                    {phase === 'listening' ? (
+                      <Square size={16} color={c.onAccent} fill={c.onAccent} />
+                    ) : (
+                      <Mic size={22} color={iconColor} />
+                    )}
+                  </Pressable>
+                )}
+              </Glass>
+            </View>
           </View>
         </KeyboardAvoidingView>
       )}
@@ -185,57 +364,123 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0b1220', paddingTop: Platform.OS === 'android' ? 32 : 0 },
-  flex: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1e293b',
-  },
-  title: { color: '#e2e8f0', fontSize: 22, fontWeight: '700' },
-  headerBtn: { padding: 8 },
-  headerBtnText: { color: '#7dd3fc', fontSize: 16 },
-  settings: { padding: 16, gap: 8, width: '100%', maxWidth: 720, alignSelf: 'center' },
-  label: { color: '#94a3b8', fontSize: 14, marginTop: 8 },
-  field: {
-    backgroundColor: '#111a2e',
-    color: '#e2e8f0',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#1e293b',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 16,
-  },
-  list: { padding: 16, gap: 10, width: '100%', maxWidth: 720, alignSelf: 'center' },
-  empty: { color: '#64748b', textAlign: 'center', marginTop: 40, fontSize: 16 },
-  bubble: { borderRadius: 14, padding: 12, maxWidth: '85%' },
-  user: { backgroundColor: '#1d4ed8', alignSelf: 'flex-end' },
-  bot: { backgroundColor: '#1e293b', alignSelf: 'flex-start' },
-  bubbleText: { color: '#f1f5f9', fontSize: 16, lineHeight: 22 },
-  spinner: { marginVertical: 8 },
-  error: { color: '#fca5a5', paddingHorizontal: 16, paddingBottom: 6, textAlign: 'center' },
-  inputRow: {
-    flexDirection: 'row',
-    gap: 8,
-    padding: 12,
-    width: '100%',
-    maxWidth: 720,
-    alignSelf: 'center',
-  },
-  sendBtn: {
-    backgroundColor: '#0284c7',
-    borderRadius: 10,
-    paddingHorizontal: 18,
-    justifyContent: 'center',
-    alignItems: 'center',
-    minHeight: 44,
-  },
-  disabled: { opacity: 0.5 },
-  sendText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-});
+const HEADER_H = 64;
+const DOCK_H = 110;
+
+function makeStyles(c: Colors) {
+  const column = { width: '100%', maxWidth: 720, alignSelf: 'center' } as const;
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: c.bgPrimary,
+      paddingTop: Platform.OS === 'android' ? 32 : 0,
+    },
+    flex: { flex: 1 },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: margin.phone,
+      minHeight: HEADER_H,
+    },
+    // Interface layer: floating glass toolbar, inset from the edges.
+    headerGlass: {
+      position: 'absolute',
+      top: space.xs,
+      left: space.xs,
+      right: space.xs,
+      borderRadius: radius.card,
+    },
+    title: { ...type.title1, color: c.labelPrimary },
+    headerBtn: { minHeight: minTarget, justifyContent: 'center', paddingHorizontal: space.xs },
+    headerBtnText: { ...type.body, color: c.accent },
+    settings: { padding: margin.phone, gap: space.xs, ...column },
+    label: { ...type.footnote, color: c.labelSecondary, marginTop: space.xs },
+    field: {
+      ...type.body,
+      backgroundColor: c.bgSecondary,
+      color: c.labelPrimary,
+      borderRadius: radius.sm,
+      borderWidth: 1,
+      borderColor: c.glassBorder,
+      paddingHorizontal: space.sm,
+      minHeight: minTarget,
+    },
+    row: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      backgroundColor: c.bgSecondary,
+      borderRadius: radius.sm,
+      paddingHorizontal: space.sm,
+      minHeight: minTarget,
+      marginTop: space.sm,
+    },
+    rowText: { ...type.body, color: c.labelPrimary },
+    rowValue: { ...type.body, color: c.labelSecondary },
+    primaryBtn: {
+      backgroundColor: c.accent,
+      borderRadius: radius.capsule,
+      minHeight: minTarget,
+      justifyContent: 'center',
+      alignItems: 'center',
+      marginTop: space.md,
+    },
+    primaryText: { ...type.headline, color: c.onAccent },
+    list: {
+      paddingHorizontal: margin.phone,
+      paddingTop: HEADER_H + space.md,
+      paddingBottom: DOCK_H,
+      gap: space.xs,
+      ...column,
+    },
+    empty: { ...type.callout, color: c.labelSecondary, textAlign: 'center', marginTop: space.xxl },
+    bubble: {
+      borderRadius: radius.bubble,
+      paddingHorizontal: space.md,
+      paddingVertical: space.sm,
+      maxWidth: '85%',
+    },
+    user: { backgroundColor: c.accent, alignSelf: 'flex-end' },
+    bot: { backgroundColor: c.bgSecondary, alignSelf: 'flex-start' },
+    bubbleText: { ...type.body, color: c.labelPrimary },
+    dock: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      alignItems: 'center',
+      paddingHorizontal: space.sm,
+      paddingBottom: space.sm,
+      gap: space.xs,
+    },
+    statusPill: {
+      borderRadius: radius.capsule,
+      paddingHorizontal: space.md,
+      paddingVertical: space.xs,
+      maxWidth: '100%',
+    },
+    status: { ...type.footnote, color: c.labelSecondary, textAlign: 'center' },
+    inputBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: space.xs,
+      padding: space.xxs,
+      paddingLeft: space.md,
+      borderRadius: radius.capsule,
+      ...column,
+    },
+    input: { ...type.body, flex: 1, color: c.labelPrimary, minHeight: minTarget },
+    // Fixed square + center alignment keeps the icon exactly in the middle of the circle.
+    roundBtn: {
+      width: minTarget,
+      height: minTarget,
+      borderRadius: minTarget / 2,
+      backgroundColor: c.fillPrimary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    accentBtn: { backgroundColor: c.accent },
+    disabled: { opacity: 0.5 },
+  });
+}
