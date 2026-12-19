@@ -225,6 +225,10 @@ docs = [
     "mkdocs-gen-files>=0.5",
     "mkdocs-literate-nav>=0.6",
 ]
+wake = [
+    "openwakeword>=0.6.0",
+    "pystray>=0.19.5",
+]
 
 [project.urls]
 Homepage = "https://github.com/open-jarvis/OpenJarvis"

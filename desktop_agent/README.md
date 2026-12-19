@@ -1,0 +1,44 @@
+# Jarvis Desktop
+
+Say **"Hey Jarvis"**, ask a question, and Jarvis answers out loud. Runs on the
+laptop next to the Jarvis server and uses it for speech-to-text, chat and the
+Kokoro voice.
+
+## Run
+
+1. Start the server (if it is not already running):
+   `powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1`
+2. Start Jarvis Desktop:
+   `powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-desktop.ps1`
+
+It takes about 20 seconds to start. A tray icon appears:
+
+| Color | Meaning |
+|---|---|
+| Gray | Waiting for "Hey Jarvis" |
+| Blue | Listening (after a short chime) |
+| Indigo | Thinking |
+| Purple | Speaking |
+| Red | Error (hover for the message) |
+
+Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
+Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
+
+## Tune
+
+- Wakes too easily: `-Threshold 0.7`. Misses you: `-Threshold 0.35`.
+- Other voice: `-Voice bm_lewis` (any Kokoro voice ID).
+- See what it hears: `-Console` prints each step instead of using the tray.
+
+## Privacy
+
+Until it hears "Hey Jarvis", audio stays inside the wake word detector
+(openWakeWord) on this PC and is not recorded or sent anywhere. After the
+wake word, your question is recorded until you stop talking and sent to the
+local Jarvis server.
+
+## Check it without speaking
+
+`.venv\Scripts\python.exe desktop_agent\selftest.py` has Kokoro say "Hey Jarvis"
+and a few other phrases, checks the wake word fires only on the right ones, and
+sends one question through transcription and chat.
