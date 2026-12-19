@@ -11,12 +11,16 @@ from __future__ import annotations
 import base64
 import io
 import re
+import threading
 import time
 
 import httpx
 
 import actions
+import email_reader
 import memory as mem
+import phone
+from actions import _POLITE, normalize
 
 HISTORY_TURNS = 10
 HISTORY_IDLE_RESET_S = 5 * 60
@@ -32,6 +36,12 @@ PERSONA = (
     "by the laptop before a request reaches you. If you are asked to open, find, move, "
     "delete or change something, it was not done: say you didn't catch which app, site "
     "or file they meant, or that you can't do that yet. Never claim to have done it."
+)
+MAIL_PROMPT = (
+    "You are Jarvis, a voice assistant. The user asked you to check their email for "
+    "\"{topic}\". Below are the matching emails from the past week, newest first. In two "
+    "to four short spoken sentences, tell them which ones matter and the key details "
+    "(who, what, price, place, date). If none really match, say so. No lists or markdown."
 )
 SUMMARY_PROMPT = (
     "You are Jarvis, a voice assistant. Summarize the text the user gives you in two or "
@@ -54,6 +64,52 @@ VISION_PROMPT = (
 # Smaller is faster, but qwen3.5:2b invents details below ~1280px on busy screens.
 SCREEN_WIDTH = 1280
 NUM_CTX = 16384  # match the server's Ollama context so the model is not reloaded
+
+
+# "..., and call me back when you're done": do the job in the background, then phone the user.
+_CALLBACK = re.compile(
+    r"[ ,]*(?:and )?(?:then )?(?:call|ring|phone) me(?: back)?(?: when| once| after| as soon as)"
+    r"(?: (?:you'?re|you are|you have|you've|it'?s|that'?s|it is))? (?:done|finished|ready|through)$"
+)
+_MAIL_WORDS = r"(?:e-?mails?|inbox|gmail|mail)"
+_EMAIL = [
+    re.compile(_POLITE + r"(?:please )?(?:check|look through|go through|search|look in|scan|read|dig through)"
+               r"(?: (?:my|the))? " + _MAIL_WORDS + r"(?:(?: and)? (?:for|about|and find|to find|find|and look for|"
+               r"and see if there are|and see if i have))?(?: me)?(.*)$"),
+    re.compile(_POLITE + r"(?:please )?(?:find|look for|search for|get)(?: me)? (.+?) in my " + _MAIL_WORDS + r"$"),
+    re.compile(_POLITE + r"(?:do i have |are there |did i get )?any (?:new )?" + _MAIL_WORDS + r" ((?:about|from|with|for) .+)$"),
+]
+_CALL = re.compile(
+    _POLITE + r"(?:please )?(?:call|ring|phone) (me|myself|[a-z][a-z' ]*?)(?: (?:back|now|right now))?"
+    r"(?: and (?:tell|say to|let) (?:him|her|them|me)(?: know)?(?: that)? (.+))?$"
+)
+_YES = {"yes", "yeah", "yep", "yes please", "do it", "go ahead", "call them", "confirm", "sure", "ok", "okay"}
+PENDING_CALL_TTL_S = 120
+
+
+def parse_request(text: str) -> tuple[str, dict, bool] | None:
+    """('email', {topic, sender}, callback) | ('call', {who, message}, False) | None."""
+    t = normalize(text)
+    callback = bool(_CALLBACK.search(t))
+    t = _CALLBACK.sub("", t).strip(" ,")
+    for pattern in _EMAIL:
+        if m := pattern.match(t):
+            rest = m.group(1).strip()
+            sender = ""
+            if f := re.search(r"\bfrom (.+)$", rest):
+                sender, rest = f.group(1).strip(), rest[: f.start()].strip()
+            if rest.startswith("from "):
+                sender, rest = rest[5:], ""
+            rest = re.sub(r"^(?:about|with|for|on) ", "", rest)
+            topic = re.sub(r"^(?:any |the |some |all |my )*(?:new |recent |latest )?", "", rest).strip()
+            topic = re.sub(r"^(?:e-?mails?|messages)(?: (?:about|on|for))?\s*", "", topic).strip()
+            return ("email", {"topic": topic, "sender": sender}, callback)
+    if not callback and (m := _CALL.match(t)):
+        who = m.group(1).strip()
+        if who in ("it", "this", "that", "him", "her", "them"):
+            return None
+        return ("call", {"who": who, "message": (m.group(2) or "").strip()}, False)
+    return None
 
 
 def wants_screen(text: str) -> bool:
@@ -93,6 +149,7 @@ class Brain:
         self.history: list[dict] = []  # Jarvis Desktop's own conversation
         self.memory = mem.Memory()
         self.last_turn = 0.0
+        self.pending_call: dict | None = None  # a call to a contact, waiting for "yes"
 
     def _history(self, given: list[dict] | None) -> list[dict]:
         """The caller's history (phone app) or Jarvis Desktop's own, reset after a quiet spell."""
@@ -133,22 +190,75 @@ class Brain:
         self._keep(history, text, reply)
         return reply
 
-    def summarize(self, text: str, label: str) -> str:
-        """One-off summary; kept out of the chat history so long text doesn't crowd it."""
+    def one_off(self, system: str, user: str, max_tokens: int = 200) -> str:
+        """A single model call kept out of the chat history, so long text doesn't crowd it."""
         r = self.http.post(
             "/v1/chat/completions",
             json={
                 "model": self.model,
-                "messages": [
-                    {"role": "system", "content": SUMMARY_PROMPT},
-                    {"role": "user", "content": f"Summarize {label}:\n\n{text}"},
-                ],
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "stream": False,
-                "max_tokens": 200,
+                "max_tokens": max_tokens,
             },
         )
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"] or ""
+
+    def summarize(self, text: str, label: str) -> str:
+        return self.one_off(SUMMARY_PROMPT, f"Summarize {label}:\n\n{text}")
+
+    # -- email and calls -----------------------------------------------------
+    def check_email(self, topic: str, sender: str = "") -> str:
+        what = topic or (f"mail from {sender}" if sender else "anything new")
+        mails = email_reader.search(topic, sender)
+        if not mails:
+            return f"I found no emails about {what} from the past week, {self.memory.address}."
+        return self.one_off(MAIL_PROMPT.format(topic=what), email_reader.digest(mails), max_tokens=250)
+
+    def call_me_when_done(self, job, label: str) -> str:
+        """Run job() in the background, then phone the user with its result."""
+        _, my_number = phone.resolve("me")  # fail now, not after the work, if calls aren't set up
+
+        def run() -> None:
+            try:
+                result = job()
+            except Exception as e:
+                result = f"I'm afraid I couldn't finish {label}: {e}"
+            try:
+                phone.call(my_number, f"Hello {self.memory.address}, it's Jarvis. {result}")
+                print(f"  called you back about {label}", flush=True)
+            except Exception as e:
+                print(f"  call back failed: {e}\n  result was: {result}", flush=True)
+
+        threading.Thread(target=run, daemon=True).start()
+        return f"Right away, {self.memory.address}. I'll call you when I'm done."
+
+    def request_call(self, who: str, message: str) -> str:
+        name, number = phone.resolve(who)
+        user = self.memory.profile.get("name") or "the person I work for"
+        if name == "you":
+            phone.call(number, f"Hello {self.memory.address}, it's Jarvis. {message or 'You asked me to call you.'}")
+            return f"Calling you now, {self.memory.address}."
+        spoken = (f"Hello, this is Jarvis, an AI assistant calling for {user}. "
+                  + (message if message else f"{user} asked me to call. Please call them back."))
+        self.pending_call = {"number": number, "name": name, "message": spoken, "at": time.time()}
+        about = f" and say: {message}" if message else ""
+        return f"Shall I call {name}{about}? Say yes to confirm."
+
+    def confirm_call(self, text: str) -> str | None:
+        """Answer to "Shall I call ...?": place it on yes; anything else cancels it."""
+        pending, self.pending_call = self.pending_call, None
+        if not pending or time.time() - pending["at"] > PENDING_CALL_TTL_S:
+            return None
+        if normalize(text).strip(" .!") in _YES:
+            try:
+                phone.call(pending["number"], pending["message"])
+            except Exception as e:
+                return f"I couldn't place the call: {e}"
+            return f"Calling {pending['name']} now."
+        if normalize(text).strip(" .!") in ("no", "nope", "cancel", "don't", "never mind", "no thanks"):
+            return "Very well, I won't call."
+        return None  # something else entirely: drop the call and handle it normally
 
     def look(self, question: str, image_b64: str, history: list[dict] | None = None) -> str:
         """Answer a question about a screenshot with the local vision model."""
@@ -181,7 +291,21 @@ class Brain:
                 "Say \"Hey Jarvis, get to know me\" there.")
 
     def respond(self, text: str, history: list[dict] | None = None) -> str:
-        """Memory command, laptop action, screen question, or plain chat, in that order."""
+        """Call confirmation, memory, email/calls, laptop action, screen question, then chat."""
+        if self.pending_call and (reply := self.confirm_call(text)) is not None:
+            return reply
+        if req := parse_request(text):
+            kind, args, callback = req
+            try:
+                if kind == "call":
+                    return self.request_call(args["who"], args["message"])
+                job = lambda: self.check_email(args["topic"], args["sender"])  # noqa: E731
+                return self.call_me_when_done(job, "checking your email") if callback else job()
+            except LookupError as e:  # not set up, or not an approved number
+                return str(e)
+            except Exception as e:  # Gmail or Twilio trouble: say so instead of crashing the listener
+                print(f"  {kind} failed: {e!r}", flush=True)
+                return f"I'm afraid that didn't work, {self.memory.address}: {e}"
         if cmd := mem.parse(text):
             kind, arg = cmd
             if kind == "onboard":

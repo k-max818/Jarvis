@@ -68,6 +68,38 @@ PowerShell, admin tools and uninstallers are refused. Files are searched and
 opened only in your own folders (Desktop, Documents, Downloads, Pictures,
 Music, Videos, OneDrive), and programs or scripts there are never opened.
 
+## Email and phone calls
+
+Connect accounts once by running this yourself (passwords go into hidden
+prompts, are checked, then saved encrypted with Windows DPAPI in
+`%USERPROFILE%\.openjarvis\jarvis-accounts.json`):
+
+    .venv\Scripts\python.exe desktop_agent\setup_accounts.py
+
+- **Gmail (read-only):** turn on 2-Step Verification, then create an app
+  password named "Jarvis" at https://myaccount.google.com/apppasswords.
+  Jarvis opens the mailbox read-only: nothing is marked read, moved, deleted or
+  sent. Email text goes only to the local model.
+- **Twilio (calls):** sign up at https://www.twilio.com (the trial is free),
+  verify your own phone number, get the free trial number, and copy the
+  Account SID and Auth Token from https://console.twilio.com. Trial calls
+  start with a short Twilio notice and can only reach verified numbers.
+- **Who Jarvis may call:** your number plus the approved contacts you add.
+  He always asks "Shall I call ...?" and waits for your "yes" before calling a
+  contact, and tells them he is an AI assistant calling for you.
+
+Then say or type (on the laptop or the phone app):
+
+- "Hey Jarvis, check my email for apartment listings."
+- "Hey Jarvis, any emails from Professor Smith?"
+- "Hey Jarvis, look through my email and find me new listings, and call me
+  back when you're done." Jarvis works in the background and phones you with
+  what he found.
+- "Hey Jarvis, call me." / "Hey Jarvis, call mom and tell her I'll be late."
+
+Email searches cover the past week and use Gmail's own search, so the words
+you say must appear in the emails.
+
 ## Ask about your screen
 
 Questions that mention the screen or "this" go to the vision model with a

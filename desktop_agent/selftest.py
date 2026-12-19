@@ -97,6 +97,89 @@ def check_actions() -> None:
     print("PASS  laptop actions (parsing, app matching, safety)")
 
 
+def check_email_and_calls(agent: JarvisDesktop) -> None:
+    """Parsing, encryption, Twilio request shape and the call rules, with fake accounts."""
+    import json
+    import tempfile
+    import threading
+
+    import accounts
+    import email_reader
+    import httpx
+    import phone
+    from brain import parse_request
+
+    p = parse_request
+    assert p("Hey Jarvis, look through my email and find me new listings and call me back when you're done.") == (
+        "email", {"topic": "listings", "sender": ""}, True)
+    assert p("Check my email for apartment listings") == ("email", {"topic": "apartment listings", "sender": ""}, False)
+    assert p("Any emails from Professor Smith?") == ("email", {"topic": "", "sender": "professor smith"}, False)
+    assert p("Find the internship offer in my inbox") == ("email", {"topic": "internship offer", "sender": ""}, False)
+    assert p("Call mom and tell her I'll be late.") == ("call", {"who": "mom", "message": "i'll be late"}, False)
+    assert p("Call me") == ("call", {"who": "me", "message": ""}, False)
+    for q in ["What is email?", "Open Outlook", "Who should I call about my sink?", "Tell me a joke"]:
+        assert p(q) is None, q
+    assert accounts.phone_number("(410) 555-0123") == "+14105550123"
+    assert accounts.unprotect(accounts.protect("s3cret pass")) == "s3cret pass"
+    assert 'Say voice="Polly.Brian">Tom &amp; Jerry &lt;3' in phone.twiml("Tom & Jerry <3")
+    q = email_reader.gmail_query("listings", "zillow")
+    assert q == "listings from:(zillow) newer_than:7d -in:sent -in:chats", q
+    mail = email_reader.parse_message(
+        b"From: =?utf-8?q?Zillow?= <a@b.com>\r\nSubject: New listing: 2 bed\r\nDate: Fri, 18 Dec 2026 10:00:00 -0500\r\n"
+        b"Content-Type: text/html\r\n\r\n<p>2 bed, <b>$1,450</b>/mo near campus</p>")
+    assert mail.sender.startswith("Zillow") and "$1,450" in mail.text and "near campus" in mail.text, mail
+
+    real_file = accounts.ACCOUNTS_FILE
+    accounts.ACCOUNTS_FILE = Path(tempfile.mkdtemp()) / "accounts.json"
+    sent: list[dict] = []
+    real_call = phone.call
+    try:
+        assert "isn't approved" in str(_raises(lambda: phone.call("+14105550000", "hi")))  # empty allowlist
+        accounts.save({"twilio": {"sid": "ACtest", "token": accounts.protect("tok"), "from": "+14105550000"},
+                       "me": "+14105551111", "contacts": {"mom": "+14105552222"}})
+
+        def fake_twilio(request: httpx.Request) -> httpx.Response:
+            sent.append({"url": str(request.url), "body": request.content.decode(),
+                         "auth": request.headers["authorization"]})
+            return httpx.Response(201, json={"sid": "CA123"})
+
+        assert real_call("+14105551111", "hi", httpx.Client(transport=httpx.MockTransport(fake_twilio))) == "CA123"
+        assert "/Accounts/ACtest/Calls.json" in sent[0]["url"] and "To=%2B14105551111" in sent[0]["body"]
+        assert "isn't approved" in str(_raises(lambda: real_call("+19995550000", "hi")))
+        assert "isn't on your approved contacts" in agent.respond("Call Bob and tell him hello")
+
+        calls: list[tuple[str, str]] = []
+        phone.call = lambda number, message, client=None: calls.append((number, message)) or "CA1"
+        reply = agent.respond("Call mom and tell her I'll be late")
+        assert reply.startswith("Shall I call Mom") and not calls, reply
+        assert agent.respond("yes") == "Calling Mom now." and calls[-1][0] == "+14105552222"
+        assert "AI assistant" in calls[-1][1]
+        agent.respond("Call mom")
+        assert agent.respond("no") == "Very well, I won't call." and len(calls) == 1
+
+        done = threading.Event()
+        agent.check_email = lambda topic, sender="": f"Two new listings about {topic}."
+        phone.call = lambda number, message, client=None: (calls.append((number, message)), done.set())
+        reply = agent.respond("Check my email for new listings and call me back when you're done")
+        assert reply.startswith("Right away") and done.wait(10), reply
+        assert calls[-1] == ("+14105551111", f"Hello {agent.memory.address}, it's Jarvis. Two new listings about listings.")
+        del agent.check_email
+        assert "Gmail isn't connected" in agent.respond("Check my email for listings")
+        assert json.loads(accounts.ACCOUNTS_FILE.read_text())["twilio"]["token"] != "tok"  # stored encrypted
+    finally:
+        phone.call = real_call
+        accounts.ACCOUNTS_FILE = real_file
+    print("PASS  email and calls (parsing, encryption, Twilio request, approvals, call back)")
+
+
+def _raises(fn) -> Exception | None:
+    try:
+        fn()
+    except Exception as e:
+        return e
+    return None
+
+
 def check_memory(agent: JarvisDesktop) -> bool:
     """Memory commands and onboarding on a throwaway file, then one real chat that must use it."""
     import tempfile
@@ -167,6 +250,7 @@ def main() -> int:
     print(f"heard: {text!r}\nreply: {reply!r}")
     ok &= bool(reply.strip())
     agent.history = []
+    check_email_and_calls(agent)
     ok &= check_memory(agent)
     if "--vision" in sys.argv:
         ok &= check_vision(agent)
