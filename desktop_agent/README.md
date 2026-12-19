@@ -24,6 +24,23 @@ It takes about 20 seconds to start. A tray icon appears:
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
 Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
 
+## Ask about your screen
+
+Questions that mention the screen or "this" go to the vision model with a
+screenshot, for example:
+
+- "Hey Jarvis, what's on my screen?"
+- "Hey Jarvis, what does this error mean?"
+- "Hey Jarvis, read this for me."
+
+Jarvis says "Let me take a look" and answers when the model is done. On this
+laptop's CPU that takes **30-80 seconds**. The screenshot is taken only for
+these questions, kept in memory, sent only to Ollama on this PC, and never saved.
+
+`qwen3.5:2b` reads large, clear text well (dialogs, error messages) but can
+misread busy screens. A bigger vision model or the GPU makes it faster and
+more accurate.
+
 ## Tune
 
 - Wakes too easily: `-Threshold 0.7`. Misses you: `-Threshold 0.35`.
@@ -35,10 +52,12 @@ Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
 Until it hears "Hey Jarvis", audio stays inside the wake word detector
 (openWakeWord) on this PC and is not recorded or sent anywhere. After the
 wake word, your question is recorded until you stop talking and sent to the
-local Jarvis server.
+local Jarvis server. Screenshots are only taken for screen questions and only
+go to the local Ollama.
 
 ## Check it without speaking
 
 `.venv\Scripts\python.exe desktop_agent\selftest.py` has Kokoro say "Hey Jarvis"
 and a few other phrases, checks the wake word fires only on the right ones, and
-sends one question through transcription and chat.
+sends one question through transcription and chat. Add `--vision` to also
+check that it reads a test error dialog correctly (about 30 seconds).

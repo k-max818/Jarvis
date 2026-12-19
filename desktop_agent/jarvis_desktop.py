@@ -1,7 +1,10 @@
 """Jarvis Desktop: say "Hey Jarvis", ask a question, hear the answer.
 
 Runs on the laptop next to the Jarvis server (deploy/windows/jarvis-phone-server.ps1)
-and uses its API for speech-to-text, chat and Kokoro voice. The microphone is only
+and uses its API for speech-to-text, chat and Kokoro voice. Questions about the
+screen ("what's on my screen?", "what does this error mean?") take a screenshot in
+memory and send it, with the question, to the local Ollama vision model; the image
+is never written to disk or sent anywhere else. The microphone is only
 checked for the wake word until it hears "Hey Jarvis"; nothing is recorded or sent
 before that.
 
@@ -12,6 +15,7 @@ before that.
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import re
 import threading
@@ -37,6 +41,40 @@ SYSTEM_PROMPT = (
     "Your reply is spoken aloud, so answer in one to three short sentences, "
     "with no lists, markdown or emoji."
 )
+
+# shortcut: keyword routing, not model-based intent; upgrade when a bigger model can pick tools.
+SCREEN_QUESTION = re.compile(
+    r"\b(screen|display|monitor|this (page|error|message|window|code|email|document|chart|"
+    r"image|picture|photo|site|website|app|file|text|tab)|what am i (looking at|doing|seeing|"
+    r"reading)|what('?s| is) (this|that)|read (this|that|it)|look at (this|that))\b",
+    re.I,
+)
+VISION_PROMPT = (
+    "You are Jarvis, a voice assistant. The image is a screenshot of the user's screen "
+    "right now. Answer their question about it in one to three short spoken sentences, "
+    "no lists or markdown. Only describe what you can actually read; if text is too "
+    "small or unclear, say so instead of guessing."
+)
+# Smaller is faster, but qwen3.5:2b invents details below ~1280px on busy screens.
+SCREEN_WIDTH = 1280
+NUM_CTX = 16384  # match the server's Ollama context so the model is not reloaded
+
+
+def wants_screen(text: str) -> bool:
+    return bool(SCREEN_QUESTION.search(text))
+
+
+def capture_screen_jpeg_b64(width: int = SCREEN_WIDTH) -> str:
+    """Primary monitor, scaled down, JPEG, base64. Kept in memory only."""
+    from PIL import Image, ImageGrab
+
+    img = ImageGrab.grab().convert("RGB")
+    if img.width > width:
+        img = img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
 
 States = ("idle", "listening", "thinking", "speaking", "muted", "error")
 
@@ -64,6 +102,8 @@ class JarvisDesktop:
         model: str,
         voice: str,
         threshold: float,
+        ollama_url: str = "http://127.0.0.1:11434",
+        screen_width: int = SCREEN_WIDTH,
         on_state: Callable[[str, str], None] = lambda s, d: None,
     ) -> None:
         from openwakeword.model import Model
@@ -75,6 +115,9 @@ class JarvisDesktop:
             timeout=httpx.Timeout(300, connect=5),
         )
         self.model = model
+        self.screen_width = screen_width
+        # The server's chat API takes text only, so screen questions go to Ollama directly.
+        self.ollama = httpx.Client(base_url=ollama_url, timeout=httpx.Timeout(300, connect=5))
         self.voice = voice
         self.threshold = threshold
         self.on_state = on_state
@@ -121,6 +164,56 @@ class JarvisDesktop:
         self.last_turn = time.time()
         return reply
 
+    def look(self, question: str, image_b64: str) -> str:
+        """Answer a question about a screenshot with the local vision model."""
+        if time.time() - self.last_turn > HISTORY_IDLE_RESET_S:
+            self.history = []
+        r = self.ollama.post(
+            "/api/chat",
+            json={
+                "model": self.model,
+                "stream": False,
+                "think": False,
+                "options": {"num_ctx": NUM_CTX, "num_predict": 200},
+                "messages": [
+                    {"role": "system", "content": VISION_PROMPT},
+                    *self.history,
+                    {"role": "user", "content": question, "images": [image_b64]},
+                ],
+            },
+        )
+        r.raise_for_status()
+        reply = r.json()["message"]["content"] or ""
+        # Keep the exchange as text so follow-ups ("and the second line?") have context.
+        self.history += [
+            {"role": "user", "content": f"(about my screen) {question}"},
+            {"role": "assistant", "content": reply},
+        ]
+        self.history = self.history[-HISTORY_TURNS * 2 :]
+        self.last_turn = time.time()
+        return reply
+
+    def answer_about_screen(self, question: str) -> str:
+        """Screenshot now, then say a quick acknowledgement while the model reads it."""
+        image = capture_screen_jpeg_b64(self.screen_width)
+        result: dict = {}
+
+        def work() -> None:
+            try:
+                result["reply"] = self.look(question, image)
+            except Exception as e:  # re-raised on the caller's thread
+                result["error"] = e
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        self.set_state("speaking", "let me take a look")
+        self.speak("Let me take a look.")
+        self.set_state("thinking", "reading your screen")
+        t.join()
+        if "error" in result:
+            raise result["error"]
+        return result["reply"]
+
     def speak(self, text: str) -> None:
         r = self.http.post(
             "/v1/speech/synthesize", json={"text": for_speech(text), "voice_id": self.voice}
@@ -156,7 +249,7 @@ class JarvisDesktop:
             self.set_state("idle", "heard nothing")
             return
         self.set_state("thinking", f"you: {text}")
-        reply = self.chat(text)
+        reply = self.answer_about_screen(text) if wants_screen(text) else self.chat(text)
         if self.muted.is_set():
             return
         self.set_state("speaking", f"jarvis: {reply}")
@@ -245,13 +338,21 @@ def main() -> None:
     ap.add_argument(
         "--threshold", type=float, default=0.5, help="wake sensitivity, 0-1; higher = fewer false wakes"
     )
+    ap.add_argument(
+        "--screen-width", type=int, default=SCREEN_WIDTH, help="screenshot width for screen questions"
+    )
     ap.add_argument("--no-tray", action="store_true", help="run in the console only")
     args = ap.parse_args()
 
     if not KEY_FILE.exists():
         raise SystemExit(f"No API key at {KEY_FILE}. Start the Jarvis server script once first.")
     agent = JarvisDesktop(
-        args.server, KEY_FILE.read_text().strip(), args.model, args.voice, args.threshold
+        args.server,
+        KEY_FILE.read_text().strip(),
+        args.model,
+        args.voice,
+        args.threshold,
+        screen_width=args.screen_width,
     )
     if args.no_tray:
         try:
