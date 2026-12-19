@@ -1,10 +1,10 @@
 # Jarvis app (Expo)
 
-One chat app for your phone (Expo Go) and laptop (web browser). It talks to the
-Jarvis server on your PC over Tailscale, so it works from anywhere your devices
-are signed in to Tailscale.
+One chat app for your phone and laptop, with voice. The Jarvis server on the PC
+serves the app, the API, speech-to-text (faster-whisper) and Jarvis's voice
+(Kokoro) from one private HTTPS address on Tailscale.
 
-## 1. Start the server on the PC
+## Start Jarvis on the PC
 
 From the repository root:
 
@@ -12,30 +12,32 @@ From the repository root:
 powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1 -ShowKey
 ```
 
-It prints the server URL and the API key. The first time Python listens,
-Windows may ask to allow it through the firewall: allow it on **private**
-networks only.
+It builds the web app, prints the address
+(`https://<this-pc>.<tailnet>.ts.net`) and the API key, then starts the server
+on `127.0.0.1:8000`. `tailscale serve` publishes it to your Tailscale devices
+only. Nothing listens on the Wi-Fi.
 
-## 2. Start the app
+## Use it
+
+- **Phone or laptop:** turn Tailscale on, open the address in the browser,
+  enter the API key in Settings. The mic works because the address is HTTPS.
+  On the phone, "Add to Home Screen" makes it open like an app.
+- **On this PC:** http://127.0.0.1:8000 also works.
+
+## Develop the app
 
 ```powershell
 cd mobile
 npm install
-$env:REACT_NATIVE_PACKAGER_HOSTNAME = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias Tailscale).IPAddress
 npx expo start
 ```
 
-Setting `REACT_NATIVE_PACKAGER_HOSTNAME` makes the QR code use the PC's
-Tailscale address, so the phone loads the app over Tailscale too.
+Scan the QR code with Expo Go, or press `w` for the web dev page on port 8081.
+In Expo Go, the server address defaults to the Tailscale HTTPS address.
 
-- **Phone:** install Tailscale and Expo Go, turn Tailscale on, then scan the QR code.
-- **Laptop (this PC):** press `w`, or open http://localhost:8081.
-- **Another laptop on Tailscale:** open `http://<PC Tailscale IP>:8081`.
+## Voice
 
-## 3. First run
-
-Open **Settings** in the app and enter:
-
-- Server URL: `http://<PC Tailscale IP>:8000` (printed by the server script)
-- API key: the key printed by the server script
-- Model: `qwen3.5:2b`
+- Talk: tap the mic, speak, tap again.
+- Jarvis's voice is Kokoro on the PC (`bm_george` by default). Change the voice
+  ID in Settings, for example `bm_lewis` or `am_michael`. If the server cannot
+  make audio, the device's built-in voice is used instead.

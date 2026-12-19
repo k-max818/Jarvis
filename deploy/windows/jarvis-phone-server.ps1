@@ -1,27 +1,33 @@
 <#
 .SYNOPSIS
-    Start the Jarvis API server for the Expo app (phone + laptop) over Tailscale.
+    Start Jarvis (API + web app + voice) on one HTTPS address over Tailscale.
 
 .DESCRIPTION
-    Binds only to this PC's Tailscale address, so the server is reachable from
-    your own Tailscale devices but not from the local or public Wi-Fi.
+    The server listens only on 127.0.0.1:8000. `tailscale serve` publishes it to
+    your own Tailscale devices as https://<this-pc>.<tailnet>.ts.net, which gives
+    the phone and laptop one address for the app, the API, the mic and the voice.
+    Nothing is exposed on the local or public Wi-Fi.
+
     Creates an API key on first run in %USERPROFILE%\.openjarvis\api-key.txt.
+    Builds the web app into the server if mobile\ has dependencies installed.
 
     Usage (from the repository root):
       powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1
       powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1 -ShowKey
+      powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1 -SkipWebBuild
 #>
 [CmdletBinding()]
 param(
     [int] $Port = 8000,
     [string] $Model = 'qwen3.5:2b',
-    [switch] $ShowKey
+    [switch] $ShowKey,
+    [switch] $SkipWebBuild
 )
 $ErrorActionPreference = 'Stop'
 
-$repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $python = Join-Path $repo '.venv\Scripts\python.exe'
-if (-not (Test-Path $python)) { throw "No .venv found at $repo. Run 'uv sync --extra desktop' first." }
+if (-not (Test-Path $python)) { throw "No .venv found at $repo. Run 'uv sync --extra desktop --extra voice' first." }
 
 $keyDir = Join-Path $env:USERPROFILE '.openjarvis'
 $keyFile = Join-Path $keyDir 'api-key.txt'
@@ -33,17 +39,37 @@ if (-not (Test-Path $keyFile)) {
 }
 $key = [IO.File]::ReadAllText($keyFile).Trim()
 
-$tsIp = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias 'Tailscale' -ErrorAction SilentlyContinue |
-    Select-Object -First 1).IPAddress
-if (-not $tsIp) { throw "Tailscale is not connected on this PC. Open Tailscale and sign in, then re-run." }
+# Kokoro uses espeak-ng for words outside its dictionary.
+$espeak = Join-Path $env:ProgramFiles 'eSpeak NG'
+if ((Test-Path $espeak) -and ($env:Path -notlike "*$espeak*")) { $env:Path = "$env:Path;$espeak" }
 
-if ($ShowKey) {
-    Write-Host "API key (paste into the app's Settings): $key"
+# Build the Expo web app into the folder the server serves (git-ignored).
+$mobile = Join-Path $repo 'mobile'
+$static = Join-Path $repo 'src\openjarvis\server\static'
+if (-not $SkipWebBuild -and (Test-Path (Join-Path $mobile 'node_modules'))) {
+    Write-Host "Building the web app..."
+    Push-Location $mobile
+    try {
+        & npx expo export --platform web --output-dir $static --clear
+        if ($LASTEXITCODE -ne 0) { throw "Web build failed (exit $LASTEXITCODE)." }
+    } finally { Pop-Location }
 }
 
-$env:OPENJARVIS_API_KEY = $key
-# Only the Expo web dev page needs CORS; the phone app does not.
-$env:OPENJARVIS_CORS_ORIGINS = "http://localhost:8081,http://127.0.0.1:8081,http://${tsIp}:8081"
+# Publish 127.0.0.1:$Port as https://<this-pc>.<tailnet>.ts.net (tailnet only).
+$ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+$url = $null
+if (Test-Path $ts) {
+    & $ts serve --bg $Port | Out-Null
+    $dns = ((& $ts status --json | ConvertFrom-Json).Self.DNSName).TrimEnd('.')
+    if ($dns) { $url = "https://$dns" }
+}
 
-Write-Host "Jarvis server: http://${tsIp}:$Port  (Ctrl+C to stop)"
-& $python -m openjarvis.cli serve --host $tsIp --port $Port -e ollama -m $Model -a simple
+if ($ShowKey) { Write-Host "API key (paste into the app's Settings): $key" }
+
+$env:OPENJARVIS_API_KEY = $key
+# Only the Expo dev server (npx expo start) needs CORS; the served app is same-origin.
+$env:OPENJARVIS_CORS_ORIGINS = 'http://localhost:8081,http://127.0.0.1:8081'
+
+if ($url) { Write-Host "Jarvis: $url  (phone + laptop, Tailscale on)" }
+Write-Host "Local:  http://127.0.0.1:$Port  (Ctrl+C to stop)"
+& $python -m openjarvis.cli serve --host 127.0.0.1 --port $Port -e ollama -m $Model -a simple

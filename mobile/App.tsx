@@ -13,28 +13,38 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  AudioPlayer,
+  createAudioPlayer,
   RecordingPresets,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
 } from 'expo-audio';
 import * as Speech from 'expo-speech';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import { ArrowUp, Mic, Square } from 'lucide-react-native';
 import { Glass } from './components/Glass';
 import { Colors, margin, minTarget, radius, space, type } from './theme/tokens';
 import { useTheme } from './theme/useTheme';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
-type Settings = { url: string; apiKey: string; model: string; voice: boolean };
+type Settings = { url: string; apiKey: string; model: string; voice: boolean; voiceId: string };
 type Phase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
 const SETTINGS_KEY = 'jarvis.settings';
+// The PC's private HTTPS address on Tailscale (tailscale serve -> Jarvis on port 8000).
+const SERVER_URL = 'https://desktop-967vfan.tail50dc00.ts.net';
+// Old default from before HTTPS; saved settings that still use it are moved forward.
+const OLD_URLS = ['http://100.125.52.112:8000'];
+// When the web app is served by the Jarvis server itself, talk to the same address.
+const servedByJarvis =
+  Platform.OS === 'web' && typeof location !== 'undefined' && location.port !== '8081';
 const DEFAULTS: Settings = {
-  url: 'http://100.125.52.112:8000',
+  url: servedByJarvis ? location.origin : SERVER_URL,
   apiKey: '',
   model: 'qwen3.5:2b',
   voice: true,
+  voiceId: 'bm_george',
 };
 // A small model on a laptop CPU can take minutes for a long answer.
 const TIMEOUT_MS = 5 * 60 * 1000;
@@ -98,6 +108,19 @@ async function transcribe(s: Settings, uri: string): Promise<string> {
   return ((await res.json())?.text ?? '').trim();
 }
 
+// Jarvis's voice: Kokoro on the server, returned as WAV.
+async function synthesize(s: Settings, text: string): Promise<string> {
+  const res = await call(s, '/v1/speech/synthesize', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice_id: s.voiceId || undefined }),
+  });
+  if (Platform.OS === 'web') return URL.createObjectURL(await res.blob());
+  const file = new File(Paths.cache, `jarvis-${Date.now()}.wav`);
+  await file.write(new Uint8Array(await res.arrayBuffer()));
+  return file.uri;
+}
+
 // Markdown symbols read badly out loud.
 const forSpeech = (text: string) =>
   text.replace(/```[\s\S]*?```/g, ' code block ').replace(/[*_#`>|]/g, '').trim();
@@ -117,7 +140,8 @@ export default function App() {
 
   useEffect(() => {
     AsyncStorage.getItem(SETTINGS_KEY).then((raw) => {
-      const saved = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS;
+      const saved: Settings = raw ? { ...DEFAULTS, ...JSON.parse(raw) } : DEFAULTS;
+      if (OLD_URLS.includes(saved.url) || (servedByJarvis && !raw)) saved.url = DEFAULTS.url;
       setSettings(saved);
       if (!saved.apiKey) setShowSettings(true);
     });
@@ -128,20 +152,43 @@ export default function App() {
     await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   };
 
-  const speak = (text: string) => {
-    if (!settings.voice) return setPhase('idle');
-    setPhase('speaking');
-    Speech.speak(forSpeech(text), {
+  const player = useRef<AudioPlayer | null>(null);
+  const stopSpeaking = () => {
+    player.current?.remove();
+    player.current = null;
+    Speech.stop();
+    setPhase('idle');
+  };
+
+  // The device's built-in voice, used when the server cannot make audio.
+  const speakOnDevice = (text: string) =>
+    Speech.speak(text, {
       onDone: () => setPhase('idle'),
       onStopped: () => setPhase('idle'),
       onError: () => setPhase('idle'),
     });
+
+  const speak = async (text: string) => {
+    if (!settings.voice) return setPhase('idle');
+    const spoken = forSpeech(text);
+    setPhase('speaking');
+    try {
+      const uri = await synthesize(settings, spoken);
+      const p = createAudioPlayer(uri);
+      player.current = p;
+      p.addListener('playbackStatusUpdate', (st) => {
+        if (st.didJustFinish && player.current === p) stopSpeaking();
+      });
+      p.play();
+    } catch {
+      speakOnDevice(spoken);
+    }
   };
 
   const send = async (raw = input) => {
     const text = raw.trim();
     if (!text || busy) return;
-    Speech.stop();
+    stopSpeaking();
     const history: Msg[] = [...messages, { role: 'user', content: text }];
     setMessages(history);
     setInput('');
@@ -176,7 +223,7 @@ export default function App() {
         await send(text);
         return;
       }
-      Speech.stop();
+      stopSpeaking();
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) return setError('Microphone access is off. Allow it in your settings.');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
@@ -251,6 +298,16 @@ export default function App() {
                 {settings.voice ? 'On' : 'Off'}
               </Text>
             </Pressable>
+            <Text style={styles.label}>Jarvis voice (Kokoro voice ID)</Text>
+            <TextInput
+              style={styles.field}
+              value={settings.voiceId}
+              onChangeText={(voiceId) => setSettings({ ...settings, voiceId: voiceId.trim() })}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="bm_george"
+              placeholderTextColor={c.labelSecondary}
+            />
             <Pressable
               accessibilityRole="button"
               style={styles.primaryBtn}
@@ -322,7 +379,7 @@ export default function App() {
                     accessibilityRole="button"
                     accessibilityLabel="Stop speaking"
                     style={styles.roundBtn}
-                    onPress={() => Speech.stop()}
+                    onPress={stopSpeaking}
                   >
                     <Square size={16} color={iconColor} fill={iconColor} />
                   </Pressable>
