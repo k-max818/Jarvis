@@ -39,7 +39,9 @@ KEY_FILE = Path.home() / ".openjarvis" / "api-key.txt"
 SYSTEM_PROMPT = (
     "You are Jarvis, a calm, helpful voice assistant on the user's laptop. "
     "Your reply is spoken aloud, so answer in one to three short sentences, "
-    "with no lists, markdown or emoji."
+    "with no lists, markdown or emoji. "
+    "You cannot open apps, websites or files or change anything on the laptop yet; "
+    "if asked to, say plainly that you can't do that yet. Never claim to have done it."
 )
 
 # shortcut: keyword routing, not model-based intent; upgrade when a bigger model can pick tools.
@@ -330,6 +332,45 @@ def run_with_tray(agent: JarvisDesktop) -> None:
     icon.run()
 
 
+def mic_sends_audio(device: int, seconds: float = 1.0) -> bool:
+    """True if the device delivers any frames (a dead USB mic delivers none)."""
+    frames = [0]
+
+    def cb(_data, n, _t, _s) -> None:
+        frames[0] += n
+
+    try:
+        with sd.InputStream(device=device, samplerate=SAMPLE_RATE, channels=1, dtype="int16", callback=cb):
+            time.sleep(seconds)
+    except sd.PortAudioError:
+        return False
+    return frames[0] > 0
+
+
+def pick_mic(spec: str | None) -> str:
+    """Point sounddevice's default input at a working mic; return its name.
+
+    spec: a device index or part of its name. Without one, keep the Windows
+    default mic unless it is silent, then use the first mic that sends audio.
+    """
+    default_in = sd.default.device[0]
+    if default_in is None or default_in < 0:
+        default_in = sd.query_devices(kind="input")["index"]
+    api = sd.query_devices(default_in)["hostapi"]  # stay on the default's host API (MME)
+    mics = [d["index"] for d in sd.query_devices() if d["max_input_channels"] > 0 and d["hostapi"] == api]
+    if spec:
+        found = [i for i in mics if spec == str(i) or spec.lower() in sd.query_devices(i)["name"].lower()]
+        if not found:
+            names = ", ".join(f"{i}: {sd.query_devices(i)['name']}" for i in mics)
+            raise SystemExit(f"No microphone matches {spec!r}. Mics: {names}")
+        chosen = found[0]
+    else:
+        candidates = [default_in] + [i for i in mics if i != default_in]
+        chosen = next((i for i in candidates if mic_sends_audio(i)), default_in)
+    sd.default.device = (chosen, sd.default.device[1])
+    return sd.query_devices(chosen)["name"]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", default="http://127.0.0.1:8000")
@@ -342,10 +383,12 @@ def main() -> None:
         "--screen-width", type=int, default=SCREEN_WIDTH, help="screenshot width for screen questions"
     )
     ap.add_argument("--no-tray", action="store_true", help="run in the console only")
+    ap.add_argument("--mic", help="microphone index or part of its name (default: first working mic)")
     args = ap.parse_args()
 
     if not KEY_FILE.exists():
         raise SystemExit(f"No API key at {KEY_FILE}. Start the Jarvis server script once first.")
+    print(f"mic: {pick_mic(args.mic)}", flush=True)
     agent = JarvisDesktop(
         args.server,
         KEY_FILE.read_text().strip(),
