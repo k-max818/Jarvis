@@ -22,12 +22,14 @@ It takes about 20 seconds to start. A tray icon appears:
 | Red | Error (hover for the message) |
 
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
+Only one copy runs at a time; starting a second one just tells you the first
+is already running.
 Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
 
 ## Getting to know you, and memory
 
 The first time Jarvis Desktop starts, Jarvis asks a few questions: your name,
-what to call you (he says "sir" until you tell him), school, a normal week,
+what to call you, school, a normal week,
 interests, goals, and how long you like answers. Answer after the chime. Say
 **skip** to pass on a question or **stop** to finish another time. Say
 "Hey Jarvis, get to know me" to answer them again.

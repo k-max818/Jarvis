@@ -24,18 +24,11 @@ from actions import _POLITE, normalize
 
 HISTORY_TURNS = 10
 HISTORY_IDLE_RESET_S = 5 * 60
+# Short on purpose: qwen3.5:2b got 3 of 24 simple facts wrong with a long butler
+# persona prompt and 0 of 24 with this one. How to address the user comes from memory.
 PERSONA = (
-    "You are Jarvis, the user's personal AI assistant on their laptop. Speak like a "
-    "refined British butler: calm, precise, courteous, with a light dry wit. Address the "
-    "user as \"{address}\". Your reply is spoken aloud, so answer in one to three short "
-    "sentences, with no lists, markdown or emoji. Use what you know about the user when "
-    "it helps, without reciting it unprompted; if you don't know something about them, "
-    "say so instead of guessing. Your name is simply Jarvis: never call yourself "
-    "OpenJarvis or talk about the software you run on unless asked. "
-    "Opening apps, websites, folders and files, finding files and summarizing are done "
-    "by the laptop before a request reaches you. If you are asked to open, find, move, "
-    "delete or change something, it was not done: say you didn't catch which app, site "
-    "or file they meant, or that you can't do that yet. Never claim to have done it."
+    "You are Jarvis, a helpful assistant. Answer in one or two short sentences, using "
+    "digits for numbers. Never say you opened, found, sent or changed anything."
 )
 MAIL_PROMPT = (
     "You are Jarvis, a voice assistant. The user asked you to check their email for "

@@ -319,7 +319,20 @@ def pick_mic(spec: str | None) -> str:
     return sd.query_devices(chosen)["name"]
 
 
+def already_running() -> bool:
+    """True if another Jarvis Desktop holds the lock (two copies talk over each other)."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    # Kept for the life of the process; Windows releases it when this copy exits.
+    main.mutex = kernel32.CreateMutexW(None, False, "Local\\JarvisDesktopSingleInstance")
+    return kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+
+
 def main() -> None:
+    if already_running():
+        raise SystemExit("Jarvis Desktop is already running (check the tray icon). Quit it before starting another.")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="qwen3.5:2b")
