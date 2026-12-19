@@ -29,6 +29,7 @@ import sounddevice as sd
 import soundfile as sf
 
 import actions
+import memory as mem
 from openjarvis.speech.voice_io import record_until_silence
 
 SAMPLE_RATE = 16000
@@ -37,10 +38,14 @@ WAKE_MODEL = "hey_jarvis"
 HISTORY_TURNS = 10
 HISTORY_IDLE_RESET_S = 5 * 60
 KEY_FILE = Path.home() / ".openjarvis" / "api-key.txt"
-SYSTEM_PROMPT = (
-    "You are Jarvis, a calm, helpful voice assistant on the user's laptop. "
-    "Your reply is spoken aloud, so answer in one to three short sentences, "
-    "with no lists, markdown or emoji. "
+PERSONA = (
+    "You are Jarvis, the user's personal AI assistant on their laptop. Speak like a "
+    "refined British butler: calm, precise, courteous, with a light dry wit. Address the "
+    "user as \"{address}\". Your reply is spoken aloud, so answer in one to three short "
+    "sentences, with no lists, markdown or emoji. Use what you know about the user when "
+    "it helps, without reciting it unprompted; if you don't know something about them, "
+    "say so instead of guessing. Your name is simply Jarvis: never call yourself "
+    "OpenJarvis or talk about the software you run on unless asked. "
     "Opening apps, websites, folders and files, finding files and summarizing are done "
     "by the laptop before a request reaches you. If you are asked to open, find, move, "
     "delete or change something, it was not done: say you didn't catch which app, site "
@@ -133,6 +138,7 @@ class JarvisDesktop:
         self.muted = threading.Event()
         self.stopping = threading.Event()
         self.history: list[dict] = []
+        self.memory = mem.Memory()
         self.last_turn = 0.0
 
     # -- state -------------------------------------------------------------
@@ -162,7 +168,7 @@ class JarvisDesktop:
             "/v1/chat/completions",
             json={
                 "model": self.model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *self.history],
+                "messages": [{"role": "system", "content": self.system_prompt()}, *self.history],
                 "stream": False,
                 "max_tokens": 300,
             },
@@ -190,8 +196,26 @@ class JarvisDesktop:
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"] or ""
 
+    def system_prompt(self) -> str:
+        prompt = PERSONA.format(address=self.memory.address)
+        if known := self.memory.context():
+            prompt += "\n\nWhat you know about the user:\n" + known
+        return prompt
+
     def respond(self, text: str) -> str:
-        """Laptop action, screen question, or plain chat, in that order."""
+        """Memory command, laptop action, screen question, or plain chat, in that order."""
+        if cmd := mem.parse(text):
+            kind, arg = cmd
+            if kind == "onboard":
+                self.get_to_know(only_missing=False)
+                return ""
+            if kind == "remember":
+                self.memory.remember(arg)
+                return f"Noted, {self.memory.address}. I'll remember that."
+            gone = self.memory.forget(arg)
+            if not gone:
+                return f"I don't have anything noted about {arg}, {self.memory.address}."
+            return f"Done. I've forgotten {len(gone)} note{'s' if len(gone) > 1 else ''} about {arg}."
         if intent := actions.parse(text):
             return actions.run(intent, self.summarize)
         return self.answer_about_screen(text) if wants_screen(text) else self.chat(text)
@@ -255,6 +279,38 @@ class JarvisDesktop:
         sd.play(data, sr)
         sd.wait()
 
+    # -- getting to know the user -------------------------------------------
+    def ask(self, question: str) -> str:
+        """Speak a question and return the transcribed spoken answer."""
+        self.set_state("speaking", question)
+        self.speak(question)
+        self.set_state("listening", "your answer")
+        tone([660, 880])
+        answer = self.transcribe(record_until_silence(max_seconds=30))
+        print(f"  you: {answer}", flush=True)
+        return answer
+
+    def get_to_know(self, only_missing: bool) -> None:
+        """Ask the get-to-know-you questions; answers are saved one by one as they come."""
+        self.speak(
+            "Before we carry on, I'd like to get to know you a little. "
+            "Say skip to pass on a question, or stop to finish another time."
+        )
+        for key, question in mem.QUESTIONS:
+            if self.stopping.is_set() or self.muted.is_set():
+                return
+            if only_missing and self.memory.profile.get(key):
+                continue
+            answer = self.ask(question)
+            said = actions.normalize(answer)
+            if said in ("stop", "stop asking", "that's enough", "finish", "later", "not now"):
+                break
+            if not said or said in ("skip", "pass", "next", "skip it", "next question"):
+                continue
+            self.memory.set_answer(key, answer)
+        self.memory.finish_onboarding()
+        self.speak(f"Thank you, {self.memory.address}. I'll keep all of that in mind.")
+
     # -- main loop ---------------------------------------------------------
     def wait_for_wake_word(self) -> bool:
         """Block until the wake word is heard. False if muted or stopping."""
@@ -282,12 +338,17 @@ class JarvisDesktop:
             return
         self.set_state("thinking", f"you: {text}")
         reply = self.respond(text)
-        if self.muted.is_set():
+        if self.muted.is_set() or not reply:
             return
         self.set_state("speaking", f"jarvis: {reply}")
         self.speak(reply)
 
     def run(self) -> None:
+        if self.memory.needs_onboarding:
+            try:
+                self.get_to_know(only_missing=True)
+            except (httpx.HTTPError, sd.PortAudioError) as e:
+                self.set_state("error", f"Skipping the questions for now: {e}")
         self.set_state("idle", 'say "Hey Jarvis"')
         while not self.stopping.is_set():
             if self.muted.is_set():

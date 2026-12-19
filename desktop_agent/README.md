@@ -24,6 +24,26 @@ It takes about 20 seconds to start. A tray icon appears:
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
 Jarvis remembers the conversation for 5 minutes, so follow-up questions work.
 
+## Getting to know you, and memory
+
+The first time Jarvis Desktop starts, Jarvis asks a few questions: your name,
+what to call you (he says "sir" until you tell him), school, a normal week,
+interests, goals, and how long you like answers. Answer after the chime. Say
+**skip** to pass on a question or **stop** to finish another time. Say
+"Hey Jarvis, get to know me" to answer them again.
+
+He keeps these between sessions, along with anything you ask him to keep:
+
+- "Hey Jarvis, remember that my chem exam is on Friday."
+- "Hey Jarvis, forget about the chem exam."
+- "Hey Jarvis, what do you know about me?"
+
+Everything is stored only on this laptop, in
+`%USERPROFILE%\.openjarvis\jarvis-memory.json` (plain JSON you can read or
+edit). Delete the file to make him start over. It is never put in the
+repository and is only sent to the local Jarvis server and Ollama. The phone
+app doesn't use this memory yet.
+
 ## Open, find and summarize
 
 Jarvis carries these out on the laptop itself (the AI model never decides it
@@ -68,7 +88,8 @@ more accurate.
 ## Tune
 
 - Wakes too easily: `-Threshold 0.7`. Misses you: `-Threshold 0.35`.
-- Other voice: `-Voice bm_lewis` (any Kokoro voice ID).
+- Other voice: `-Voice bm_lewis` (any Kokoro voice ID; British male voices are
+  `bm_george`, `bm_lewis`, `bm_fable`, `bm_daniel`).
 - See what it hears: `-Console` prints each step instead of using the tray.
 - Wrong microphone: `-Mic "Microphone Array"` (any part of its name). By
   default Jarvis uses the Windows default mic, or the first mic that sends sound

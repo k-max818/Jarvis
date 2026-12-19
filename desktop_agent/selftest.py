@@ -14,6 +14,7 @@ import base64
 import io
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -21,6 +22,7 @@ from scipy.signal import resample_poly
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 import actions  # noqa: E402
+import memory  # noqa: E402
 from jarvis_desktop import (  # noqa: E402
     CHUNK,
     KEY_FILE,
@@ -95,6 +97,42 @@ def check_actions() -> None:
     print("PASS  laptop actions (parsing, app matching, safety)")
 
 
+def check_memory(agent: JarvisDesktop) -> bool:
+    """Memory commands and onboarding on a throwaway file, then one real chat that must use it."""
+    import tempfile
+
+    p = memory.parse
+    assert p("Hey Jarvis, remember that my chem exam is on Friday.") == ("remember", "My chem exam is on Friday")
+    assert p("Please forget about the chem exam") == ("forget", "the chem exam")
+    assert p("Can you get to know me?") == ("onboard", "")
+    for q in ["Do you remember what I said?", "Open Chrome", "What's my name?"]:
+        assert p(q) is None, q
+
+    real = agent.memory
+    agent.memory = memory.Memory(Path(tempfile.mkdtemp()) / "memory.json")
+    try:
+        assert agent.memory.needs_onboarding and agent.memory.address == "sir"
+        answers = iter(["My name is Alex Rivera.", "Call me Alex.", "skip", "stop"])
+        agent.ask = lambda _q: next(answers)
+        agent.speak = lambda _t: None
+        agent.get_to_know(only_missing=True)
+        again = memory.Memory(agent.memory.path)  # reload from disk
+        assert again.profile["name"] == "My name is Alex Rivera." and "school" not in again.profile
+        assert again.address == "Alex" and not again.needs_onboarding
+        assert agent.respond("Remember that my chem exam is on Friday.").startswith("Noted, Alex")
+        assert "chem exam" in agent.memory.context()
+        assert "forgotten 1 note" in agent.respond("Forget about the chem exam.")
+        agent.respond("Remember that my favorite food is jollof rice.")
+        t = time.time()
+        reply = agent.chat("What's my name, and what's my favorite food?")
+        ok = "alex" in reply.lower() and "jollof" in reply.lower()
+        print(f"{'PASS' if ok else 'FAIL'}  memory in chat {time.time() - t:.0f}s: {reply!r}")
+        return ok
+    finally:
+        agent.memory = real
+        del agent.ask, agent.speak  # back to the real methods
+
+
 def main() -> int:
     assert for_speech("**Hi** `there`") == "Hi there"
     for q in ["What's on my screen?", "whats this", "What does this error mean?", "Read this for me"]:
@@ -128,6 +166,8 @@ def main() -> int:
     reply = agent.chat(text)
     print(f"heard: {text!r}\nreply: {reply!r}")
     ok &= bool(reply.strip())
+    agent.history = []
+    ok &= check_memory(agent)
     if "--vision" in sys.argv:
         ok &= check_vision(agent)
     print("ALL PASS" if ok else "SOME FAILED")
