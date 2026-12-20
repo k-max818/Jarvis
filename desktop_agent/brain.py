@@ -20,6 +20,7 @@ import actions
 import email_reader
 import memory as mem
 import phone
+import voiceprint
 import window_control
 from actions import _POLITE, normalize
 
@@ -304,6 +305,14 @@ class Brain:
         return (f"I ask those out loud on the laptop, {self.memory.address}. "
                 "Say \"Hey Jarvis, get to know me\" there.")
 
+    def learn_voice(self) -> str:
+        """Voice recognition is for the laptop microphone; the phone is protected by the API key."""
+        return (f"I learn your voice through the laptop microphone, {self.memory.address}. "
+                "Say \"Hey Jarvis, learn my voice\" there.")
+
+    def forget_voice(self) -> str:
+        return "Say \"Hey Jarvis, forget my voice\" on the laptop, where I listen for it."
+
     def respond(self, text: str, history: list[dict] | None = None) -> str:
         """Pending yes/no, email/calls, memory, laptop action, window control, screen question, chat."""
         if self.pending and (reply := self.confirm(text)) is not None:
@@ -320,6 +329,8 @@ class Brain:
             except Exception as e:  # Gmail or Twilio trouble: say so instead of crashing the listener
                 print(f"  {kind} failed: {e!r}", flush=True)
                 return f"I'm afraid that didn't work, {self.memory.address}: {e}"
+        if voice_cmd := voiceprint.parse_command(text):
+            return self.learn_voice() if voice_cmd == "learn" else self.forget_voice()
         if cmd := mem.parse(text):
             kind, arg = cmd
             if kind == "onboard":

@@ -52,6 +52,27 @@ are used, because the small model gets less accurate with long prompts. It is ne
 repository and is only sent to the local Jarvis server and Ollama. The phone
 app shares the same memory and commands (see `mobile/README.md`).
 
+## Only answer your voice
+
+Say **"Hey Jarvis, learn my voice"** on the laptop and read back the four
+sentences he gives you. From then on he checks every request heard by the
+laptop microphone (the "Hey Jarvis" plus what you say after it, including a
+"yes" to a confirmation). Other voices get a low tone and nothing else; the
+console shows each match score.
+
+- Only you can replace it: "learn my voice" and "forget my voice" are
+  themselves requests, so they only work once your voice matches.
+- Too strict (ignores you)? Start with `-VoiceThreshold 0.4`. Lets others
+  through? Try `0.6`. The default 0.5 was set with the synthetic Kokoro
+  voices, so tune it with your own voice on this mic.
+- `-NoVoiceCheck` answers anyone for one run; deleting
+  `%USERPROFILE%\.openjarvis\voiceprint.json` removes it for good.
+- It is a filter, not a lock: a recording of you or a very similar voice can
+  get through. The phone is not affected; it is protected by your API key.
+
+The model is WeSpeaker's ResNet34 (CC-BY-4.0, Wespeaker on Hugging Face),
+kept in `%USERPROFILE%\.openjarvis\models\voxceleb_resnet34_LM.onnx`.
+
 ## Open, find and summarize
 
 Jarvis carries these out on the laptop itself (the AI model never decides it
@@ -161,7 +182,8 @@ Until it hears "Hey Jarvis", audio stays inside the wake word detector
 (openWakeWord) on this PC and is not recorded or sent anywhere. After the
 wake word, your question is recorded until you stop talking and sent to the
 local Jarvis server. Screenshots are only taken for screen questions and only
-go to the local Ollama.
+go to the local Ollama. The voiceprint is 256 numbers describing your voice, not
+a recording; it never leaves this laptop and is never put in the repository.
 
 ## Check it without speaking
 

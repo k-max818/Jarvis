@@ -19,6 +19,7 @@ import io
 import re
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
@@ -29,6 +30,7 @@ import soundfile as sf
 
 import actions
 import memory as mem
+import voiceprint
 import window_control
 from brain import (  # noqa: F401  (re-exported for selftest)
     SCREEN_WIDTH,
@@ -41,6 +43,7 @@ from openjarvis.speech.voice_io import record_until_silence
 SAMPLE_RATE = 16000
 CHUNK = 1280  # 80 ms, the frame size openWakeWord expects
 WAKE_MODEL = "hey_jarvis"
+WAKE_AUDIO_CHUNKS = 19  # last ~1.5 s: "Hey Jarvis" itself
 KEY_FILE = Path.home() / ".openjarvis" / "api-key.txt"
 
 States = ("idle", "listening", "thinking", "speaking", "muted", "error")
@@ -71,6 +74,8 @@ class JarvisDesktop(Brain):
         model: str,
         voice: str,
         threshold: float,
+        voice_threshold: float = voiceprint.DEFAULT_THRESHOLD,
+        voice_check: bool = True,
         ollama_url: str = "http://127.0.0.1:11434",
         screen_width: int = SCREEN_WIDTH,
         on_state: Callable[[str, str], None] = lambda s, d: None,
@@ -84,6 +89,9 @@ class JarvisDesktop(Brain):
         self.on_state = on_state
         self.muted = threading.Event()
         self.stopping = threading.Event()
+        self.voiceprint = voiceprint.Voiceprint(threshold=voice_threshold)
+        self.voice_check = voice_check
+        self.wake_audio = np.zeros(0, dtype=np.float32)  # "Hey Jarvis" itself, for the voice check
 
     # -- state -------------------------------------------------------------
     def set_state(self, state: str, detail: str = "") -> None:
@@ -173,13 +181,16 @@ class JarvisDesktop(Brain):
     def wait_for_wake_word(self) -> bool:
         """Block until the wake word is heard. False if muted or stopping."""
         self.wake.reset()
+        recent: deque = deque(maxlen=WAKE_AUDIO_CHUNKS)
         with sd.InputStream(
             samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
         ) as stream:
             while not (self.stopping.is_set() or self.muted.is_set()):
                 chunk, _ = stream.read(CHUNK)
+                recent.append(chunk[:, 0])
                 score = self.wake.predict(chunk[:, 0])[WAKE_MODEL]
                 if score >= self.threshold:
+                    self.wake_audio = np.concatenate(recent).astype(np.float32) / 32768
                     # Before the chime or anything else can take focus: this is the window to control.
                     self.target_window = window_control.foreground_window()
                     return True
@@ -189,7 +200,7 @@ class JarvisDesktop(Brain):
         self.set_state("listening", "go ahead")
         tone([660, 880])
         wav = record_until_silence()
-        if self.muted.is_set():
+        if self.muted.is_set() or not self.is_my_voice(wav):
             return
         self.set_state("thinking", "transcribing")
         text = self.transcribe(wav)
@@ -202,6 +213,47 @@ class JarvisDesktop(Brain):
             return
         self.set_state("speaking", f"jarvis: {reply}")
         self.speak(reply)
+
+    # -- voice recognition ---------------------------------------------------
+    def is_my_voice(self, wav: bytes) -> bool:
+        """Check "Hey Jarvis" plus the request against the voiceprint; everyone passes until one is saved."""
+        if not (self.voice_check and self.voiceprint.enrolled):
+            return True
+        try:
+            ok, score = self.voiceprint.matches(np.concatenate([self.wake_audio, voiceprint.wav_to_pcm(wav)]))
+        except Exception as e:  # a missing or broken model must not lock the user out
+            self.set_state("error", f"voice check failed, answering anyway: {e}")
+            return True
+        print(f"  voice match {score:.2f} (needs {self.voiceprint.threshold:.2f})", flush=True)
+        if not ok:
+            self.set_state("idle", f"not your voice ({score:.2f})")
+            tone([247])
+        return ok
+
+    def learn_voice(self) -> str:
+        """Record the enrollment sentences. Reaching here already passed the voice check,
+        so only the current user can replace or remove their voiceprint."""
+        self.speak("I'll learn your voice. After each chime, read back the sentence I say.")
+        clips = []
+        for sentence in voiceprint.ENROLL_SENTENCES:
+            if self.stopping.is_set() or self.muted.is_set():
+                return ""
+            self.set_state("speaking", sentence)
+            self.speak(f"Please say: {sentence}")
+            self.set_state("listening", "repeat the sentence")
+            tone([660, 880])
+            pcm = voiceprint.wav_to_pcm(record_until_silence(max_seconds=15))
+            if len(pcm) >= 1.5 * voiceprint.SAMPLE_RATE:
+                clips.append(pcm)
+        if len(clips) < 3:
+            return "I didn't hear enough to learn your voice. Let's try again later."
+        self.voiceprint.enroll(clips)
+        return f"Got it, {self.memory.address}. From now on I'll only answer your voice."
+
+    def forget_voice(self) -> str:
+        self.voiceprint.path.unlink(missing_ok=True)
+        self.voiceprint.vector = None
+        return "Done. I've forgotten your voice, so I'll answer anyone again."
 
     def run(self) -> None:
         if self.memory.needs_onboarding:
@@ -348,6 +400,9 @@ def main() -> None:
     )
     ap.add_argument("--no-tray", action="store_true", help="run in the console only")
     ap.add_argument("--mic", help="microphone index or part of its name (default: first working mic)")
+    ap.add_argument("--voice-threshold", type=float, default=voiceprint.DEFAULT_THRESHOLD,
+                    help="how closely a voice must match the saved voiceprint, 0-1; higher = stricter")
+    ap.add_argument("--no-voice-check", action="store_true", help="answer anyone, even with a voiceprint saved")
     args = ap.parse_args()
 
     if not KEY_FILE.exists():
@@ -359,6 +414,8 @@ def main() -> None:
         args.model,
         args.voice,
         args.threshold,
+        voice_threshold=args.voice_threshold,
+        voice_check=not args.no_voice_check,
         screen_width=args.screen_width,
     )
     if args.no_tray:

@@ -12,6 +12,7 @@
       powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-desktop.ps1 -Console
       powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-desktop.ps1 -Threshold 0.7
       powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-desktop.ps1 -Mic "Microphone Array"
+      powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-desktop.ps1 -VoiceThreshold 0.6
 #>
 [CmdletBinding()]
 param(
@@ -19,6 +20,8 @@ param(
     [string] $Voice = 'bm_george',
     [string] $Mic,
     [string] $Model,
+    [double] $VoiceThreshold = 0,
+    [switch] $NoVoiceCheck,
     [switch] $Console
 )
 $ErrorActionPreference = 'Stop'
@@ -30,5 +33,7 @@ if (-not (Test-Path $python)) { throw "No .venv found. Run 'uv sync --extra desk
 $jarvisArgs = @((Join-Path $repo 'desktop_agent\jarvis_desktop.py'), '--threshold', $Threshold, '--voice', $Voice)
 if ($Mic) { $jarvisArgs += @('--mic', $Mic) }
 if ($Model) { $jarvisArgs += @('--model', $Model) }
+if ($VoiceThreshold) { $jarvisArgs += @('--voice-threshold', $VoiceThreshold) }
+if ($NoVoiceCheck) { $jarvisArgs += '--no-voice-check' }
 if ($Console) { $jarvisArgs += '--no-tray' }
 & $python @jarvisArgs

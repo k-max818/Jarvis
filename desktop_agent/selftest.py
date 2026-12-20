@@ -24,7 +24,9 @@ from scipy.signal import resample_poly
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 import actions  # noqa: E402
 import memory  # noqa: E402
+import voiceprint  # noqa: E402
 import window_control  # noqa: E402
+from brain import Brain  # noqa: E402
 from jarvis_desktop import (  # noqa: E402
     CHUNK,
     KEY_FILE,
@@ -170,6 +172,33 @@ def check_window_live() -> bool:
         return ok
     finally:
         root.after(0, root.destroy)
+
+
+def check_voice(agent: JarvisDesktop, say) -> bool:
+    """Enroll one Kokoro voice on a throwaway voiceprint; that voice must pass, others must not."""
+    import tempfile
+
+    assert voiceprint.parse_command("Hey Jarvis, learn my voice.") == "learn"
+    assert voiceprint.parse_command("Forget my voice") == "forget"
+    assert voiceprint.parse_command("Remember that my exam is Friday") is None
+    assert "laptop" in Brain.learn_voice(agent)  # what the phone hears
+
+    real, agent.voiceprint = agent.voiceprint, voiceprint.Voiceprint(Path(tempfile.mkdtemp()) / "voiceprint.json")
+    try:
+        agent.wake_audio = voiceprint.wav_to_pcm(say("Hey Jarvis.", "bm_george"))
+        assert agent.is_my_voice(say("Anyone at all.", "bf_emma"))  # nobody enrolled yet: everyone passes
+        agent.voiceprint.enroll([voiceprint.wav_to_pcm(say(s, "bm_george")) for s in voiceprint.ENROLL_SENTENCES])
+        assert voiceprint.Voiceprint(agent.voiceprint.path).enrolled  # saved to disk
+        ok = True
+        for voice, should_pass in [("bm_george", True), ("bm_lewis", False), ("bm_fable", False),
+                                   ("am_michael", False), ("bf_emma", False)]:
+            agent.wake_audio = voiceprint.wav_to_pcm(say("Hey Jarvis.", voice))
+            passed = agent.is_my_voice(say("Open my downloads folder, please.", voice))
+            ok &= passed == should_pass
+        print(f"{'PASS' if ok else 'FAIL'}  voice recognition (only the enrolled voice gets through)")
+        return ok
+    finally:
+        agent.voiceprint = real
 
 
 def check_email_and_calls(agent: JarvisDesktop) -> None:
@@ -330,6 +359,7 @@ def main() -> int:
     agent.history = []
     check_email_and_calls(agent)
     check_window_control(agent)
+    ok &= check_voice(agent, say)
     ok &= check_memory(agent)
     if "--window" in sys.argv:
         ok &= check_window_live()
