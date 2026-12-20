@@ -42,7 +42,8 @@ def _get_brain(request: Request, model: str) -> Any:
 
 @router.post("/v1/jarvis/chat")
 async def jarvis_chat(body: dict, request: Request) -> dict:
-    model = body.get("model") or "qwen3.5:2b"
+    # The laptop picks the model (jarvis-phone-server.ps1 -Model), not the phone's saved setting.
+    model = os.environ.get("JARVIS_MODEL") or body.get("model") or "qwen3-vl:4b-instruct"
     messages = [
         {"role": m["role"], "content": str(m.get("content") or "")}
         for m in body.get("messages", [])

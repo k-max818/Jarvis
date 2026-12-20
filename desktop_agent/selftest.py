@@ -2,7 +2,8 @@
 
 Kokoro (via the running Jarvis server) speaks a few phrases; each is fed through
 the wake word detector, and one full request goes through transcribe -> chat.
-Needs the Jarvis server running. --vision also checks screen reading (slow on CPU).
+Needs the Jarvis server running. --vision also checks screen reading (slow on CPU);
+--window opens a small test window for a few seconds and types into it.
 
     .venv\\Scripts\\python.exe desktop_agent\\selftest.py
     .venv\\Scripts\\python.exe desktop_agent\\selftest.py --vision
@@ -23,6 +24,7 @@ from scipy.signal import resample_poly
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 import actions  # noqa: E402
 import memory  # noqa: E402
+import window_control  # noqa: E402
 from jarvis_desktop import (  # noqa: E402
     CHUNK,
     KEY_FILE,
@@ -95,6 +97,79 @@ def check_actions() -> None:
     assert all(actions.inside_user_folders(r) for r in actions.user_roots())
     assert not actions.inside_user_folders(actions.Path("C:/Windows/System32/cmd.exe"))
     print("PASS  laptop actions (parsing, app matching, safety)")
+
+
+def check_window_control(agent: JarvisDesktop) -> None:
+    """Parsing, safety rules and the yes/no flow; no real window is touched (run is faked)."""
+    p = window_control.parse
+    assert p("Hey Jarvis, type Hello World.") == ("type", "Hello World.")
+    assert p("Press control plus S.") == ("keys", "ctrl+s")
+    assert p("press page down") == ("keys", "page down") and p("hit enter") == ("keys", "enter")
+    assert p("Press the send button.") == ("click", "send") and p("Click on Save.") == ("click", "save")
+    assert p("Scroll down a bit.") == ("scroll", "down") and p("What can I click?") == ("list", "")
+    for q in ["Open Chrome", "What's on my screen?", "Tell me a joke", "Call mom", "Typically, how long is a day?"]:
+        assert p(q) is None, q
+    assert window_control.RISKY_NAMES.search("Send") and not window_control.RISKY_NAMES.search("Bold")
+    for exe in ["WindowsTerminal.exe", "powershell.exe", "cmd.exe", "python.exe", "LockApp.exe", "KeePassXC.exe"]:
+        assert window_control._BLOCKED_PROCESSES.match(exe), exe
+    assert not window_control._BLOCKED_PROCESSES.match("notepad.exe")
+    assert "don't see a window" in str(_raises(lambda: window_control.check_window(0)))
+
+    real_run, done = window_control.run, []
+
+    def fake_run(intent, hwnd, confirmed=False):
+        if intent[0] == "click" and not confirmed:
+            raise window_control.NeedsConfirmation("Shall I click Send in Mail? Say yes to confirm.")
+        done.append(intent)
+        return "Clicked Send."
+
+    window_control.run = fake_run
+    try:
+        assert agent.respond("Click send").startswith("Shall I click Send") and not done
+        assert agent.respond("yes") == "Clicked Send." and done == [("click", "send")]
+        agent.respond("Click send")
+        assert agent.respond("no") == "All right, I won't." and len(done) == 1
+    finally:
+        window_control.run = real_run
+    print("PASS  window control (parsing, refusals, yes/no)")
+
+
+def check_window_live() -> bool:
+    """Types into a throwaway window this test makes, never one of the user's, and reads it back.
+
+    (Notepad is not used: on Windows 11 a new Notepad opens as a tab in the user's own Notepad.)
+    """
+    import threading
+    import tkinter as tk
+
+    ready, result = threading.Event(), {}
+
+    def window() -> None:
+        root = tk.Tk()
+        root.title("Jarvis selftest")
+        box = tk.Text(root, width=40, height=4)
+        box.pack()
+        root.after(100, lambda: (box.focus_force(), result.update(hwnd=int(root.wm_frame(), 16)), ready.set()))
+        root.after(8000, root.destroy)  # safety net
+        result["root"], result["box"] = root, box
+        root.mainloop()
+
+    threading.Thread(target=window, daemon=True).start()
+    if not ready.wait(5):
+        print("FAIL  live window: the test window didn't open")
+        return False
+    hwnd, root, box = result["hwnd"], result["root"], result["box"]
+    try:
+        time.sleep(0.3)
+        window_control.bring_to_front(hwnd)  # check_window would refuse it: it's a python.exe window
+        window_control.type_text("Jarvis was here, 3 times! (OK?)")
+        time.sleep(0.5)
+        text = box.get("1.0", "end").strip()
+        ok = text == "Jarvis was here, 3 times! (OK?)"
+        print(f"{'PASS' if ok else 'FAIL'}  live window: typed {text!r}")
+        return ok
+    finally:
+        root.after(0, root.destroy)
 
 
 def check_email_and_calls(agent: JarvisDesktop) -> None:
@@ -205,6 +280,9 @@ def check_memory(agent: JarvisDesktop) -> bool:
         assert agent.respond("Remember that my chem exam is on Friday.").startswith("Noted, Alex")
         assert "chem exam" in agent.memory.context()
         assert "forgotten 1 note" in agent.respond("Forget about the chem exam.")
+        about = agent.memory.path.with_name("about-me.txt")
+        about.write_text("# a comment\nI play bass.\n", encoding="utf-8")
+        assert memory.about_me(about) == "I play bass." and memory.about_me(about.with_name("none.txt")) == ""
         agent.respond("Remember that my favorite food is jollof rice.")
         t = time.time()
         reply = agent.chat("What's my name, and what's my favorite food?")
@@ -224,7 +302,7 @@ def main() -> int:
         assert not wants_screen(q), q
     check_actions()
     agent = JarvisDesktop(
-        "http://127.0.0.1:8000", KEY_FILE.read_text().strip(), "qwen3.5:2b", "bm_george", 0.5
+        "http://127.0.0.1:8000", KEY_FILE.read_text().strip(), "qwen3-vl:4b-instruct", "bm_george", 0.5
     )
 
     def say(text: str, voice: str) -> bytes:
@@ -251,7 +329,10 @@ def main() -> int:
     ok &= bool(reply.strip())
     agent.history = []
     check_email_and_calls(agent)
+    check_window_control(agent)
     ok &= check_memory(agent)
+    if "--window" in sys.argv:
+        ok &= check_window_live()
     if "--vision" in sys.argv:
         ok &= check_vision(agent)
     print("ALL PASS" if ok else "SOME FAILED")

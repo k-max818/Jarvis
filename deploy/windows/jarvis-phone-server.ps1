@@ -19,7 +19,7 @@
 [CmdletBinding()]
 param(
     [int] $Port = 8000,
-    [string] $Model = 'qwen3.5:2b',
+    [string] $Model = 'qwen3-vl:4b-instruct',
     [switch] $ShowKey,
     [switch] $SkipWebBuild
 )
@@ -74,4 +74,5 @@ $env:JARVIS_DESKTOP_AGENT = Join-Path $repo 'desktop_agent'
 
 if ($url) { Write-Host "Jarvis: $url  (phone + laptop, Tailscale on)" }
 Write-Host "Local:  http://127.0.0.1:$Port  (Ctrl+C to stop)"
+$env:JARVIS_MODEL = $Model  # the phone's laptop-control route uses this model too
 & $python -m openjarvis.cli serve --host 127.0.0.1 --port $Port -e ollama -m $Model -a simple

@@ -2,8 +2,8 @@
 
 Used by Jarvis Desktop (voice, on the laptop) and by the Jarvis server's
 /v1/jarvis/chat route (the phone app), so both behave the same and share
-memory. Requests are answered in this order: memory command, laptop action,
-screen question, plain chat.
+memory. Requests are answered in this order: a pending yes/no, email/calls,
+memory command, laptop action, window control, screen question, plain chat.
 """
 
 from __future__ import annotations
@@ -20,12 +20,14 @@ import actions
 import email_reader
 import memory as mem
 import phone
+import window_control
 from actions import _POLITE, normalize
 
 HISTORY_TURNS = 10
 HISTORY_IDLE_RESET_S = 5 * 60
 # Short on purpose: qwen3.5:2b got 3 of 24 simple facts wrong with a long butler
-# persona prompt and 0 of 24 with this one. How to address the user comes from memory.
+# persona prompt and 0 of 24 with this one. (Jarvis now uses qwen3-vl:4b-instruct:
+# 20 of 20 on harder questions where qwen3.5:2b got 16.) How to address the user comes from memory.
 PERSONA = (
     "You are Jarvis, a helpful assistant. Answer in one or two short sentences, using "
     "digits for numbers. Never say you opened, found, sent or changed anything."
@@ -54,7 +56,7 @@ VISION_PROMPT = (
     "no lists or markdown. Only describe what you can actually read; if text is too "
     "small or unclear, say so instead of guessing."
 )
-# Smaller is faster, but qwen3.5:2b invents details below ~1280px on busy screens.
+# Smaller is faster, but small models invent details below ~1280px on busy screens.
 SCREEN_WIDTH = 1280
 NUM_CTX = 16384  # match the server's Ollama context so the model is not reloaded
 
@@ -76,8 +78,9 @@ _CALL = re.compile(
     _POLITE + r"(?:please )?(?:call|ring|phone) (me|myself|[a-z][a-z' ]*?)(?: (?:back|now|right now))?"
     r"(?: and (?:tell|say to|let) (?:him|her|them|me)(?: know)?(?: that)? (.+))?$"
 )
-_YES = {"yes", "yeah", "yep", "yes please", "do it", "go ahead", "call them", "confirm", "sure", "ok", "okay"}
-PENDING_CALL_TTL_S = 120
+_YES = {"yes", "yeah", "yep", "yes please", "do it", "go ahead", "call them", "click it", "confirm", "sure", "ok", "okay"}
+_NO = {"no", "nope", "cancel", "don't", "never mind", "no thanks"}
+PENDING_TTL_S = 120
 
 
 def parse_request(text: str) -> tuple[str, dict, bool] | None:
@@ -142,7 +145,8 @@ class Brain:
         self.history: list[dict] = []  # Jarvis Desktop's own conversation
         self.memory = mem.Memory()
         self.last_turn = 0.0
-        self.pending_call: dict | None = None  # a call to a contact, waiting for "yes"
+        self.pending: dict | None = None  # a call or risky click, waiting for "yes"
+        self.target_window = 0  # the window to control; Jarvis Desktop sets it on "Hey Jarvis"
 
     def _history(self, given: list[dict] | None) -> list[dict]:
         """The caller's history (phone app) or Jarvis Desktop's own, reset after a quiet spell."""
@@ -234,24 +238,41 @@ class Brain:
             return f"Calling you now, {self.memory.address}."
         spoken = (f"Hello, this is Jarvis, an AI assistant calling for {user}. "
                   + (message if message else f"{user} asked me to call. Please call them back."))
-        self.pending_call = {"number": number, "name": name, "message": spoken, "at": time.time()}
         about = f" and say: {message}" if message else ""
-        return f"Shall I call {name}{about}? Say yes to confirm."
 
-    def confirm_call(self, text: str) -> str | None:
-        """Answer to "Shall I call ...?": place it on yes; anything else cancels it."""
-        pending, self.pending_call = self.pending_call, None
-        if not pending or time.time() - pending["at"] > PENDING_CALL_TTL_S:
+        def place() -> str:
+            phone.call(number, spoken)
+            return f"Calling {name} now."
+
+        return self.ask_first(f"Shall I call {name}{about}? Say yes to confirm.", place, "Very well, I won't call.")
+
+    def ask_first(self, question: str, run, cancelled: str) -> str:
+        """Hold run() until the user says yes; returns the question to ask."""
+        self.pending = {"run": run, "cancelled": cancelled, "at": time.time()}
+        return question
+
+    def confirm(self, text: str) -> str | None:
+        """Answer to a "Say yes to confirm" question; anything else drops it."""
+        pending, self.pending = self.pending, None
+        if not pending or time.time() - pending["at"] > PENDING_TTL_S:
             return None
-        if normalize(text).strip(" .!") in _YES:
+        answer = normalize(text).strip(" .!")
+        if answer in _YES:
             try:
-                phone.call(pending["number"], pending["message"])
+                return pending["run"]()
             except Exception as e:
-                return f"I couldn't place the call: {e}"
-            return f"Calling {pending['name']} now."
-        if normalize(text).strip(" .!") in ("no", "nope", "cancel", "don't", "never mind", "no thanks"):
-            return "Very well, I won't call."
-        return None  # something else entirely: drop the call and handle it normally
+                return f"I'm afraid that didn't work: {e}"
+        if answer in _NO:
+            return pending["cancelled"]
+        return None  # something else entirely: drop it and handle the new request normally
+
+    def control_window(self, intent: tuple[str, str]) -> str:
+        """Type, press, click or scroll in the window that was in front when the user spoke."""
+        hwnd = self.target_window or window_control.foreground_window()
+        try:
+            return window_control.run(intent, hwnd)
+        except window_control.NeedsConfirmation as q:
+            return self.ask_first(str(q), lambda: window_control.run(intent, hwnd, confirmed=True), "All right, I won't.")
 
     def look(self, question: str, image_b64: str, history: list[dict] | None = None) -> str:
         """Answer a question about a screenshot with the local vision model."""
@@ -284,8 +305,8 @@ class Brain:
                 "Say \"Hey Jarvis, get to know me\" there.")
 
     def respond(self, text: str, history: list[dict] | None = None) -> str:
-        """Call confirmation, memory, email/calls, laptop action, screen question, then chat."""
-        if self.pending_call and (reply := self.confirm_call(text)) is not None:
+        """Pending yes/no, email/calls, memory, laptop action, window control, screen question, chat."""
+        if self.pending and (reply := self.confirm(text)) is not None:
             return reply
         if req := parse_request(text):
             kind, args, callback = req
@@ -312,6 +333,11 @@ class Brain:
             return f"Done. I've forgotten {len(gone)} note{'s' if len(gone) > 1 else ''} about {arg}."
         if intent := actions.parse(text):
             return actions.run(intent, self.summarize)
+        if intent := window_control.parse(text):
+            try:
+                return self.control_window(intent)
+            except LookupError as e:  # refused window, no such button, password box
+                return str(e)
         if wants_screen(text):
             return self.answer_about_screen(text, history)
         return self.chat(text, history)

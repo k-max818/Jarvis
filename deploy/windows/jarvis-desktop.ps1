@@ -18,6 +18,7 @@ param(
     [double] $Threshold = 0.5,
     [string] $Voice = 'bm_george',
     [string] $Mic,
+    [string] $Model,
     [switch] $Console
 )
 $ErrorActionPreference = 'Stop'
@@ -28,5 +29,6 @@ if (-not (Test-Path $python)) { throw "No .venv found. Run 'uv sync --extra desk
 
 $jarvisArgs = @((Join-Path $repo 'desktop_agent\jarvis_desktop.py'), '--threshold', $Threshold, '--voice', $Voice)
 if ($Mic) { $jarvisArgs += @('--mic', $Mic) }
+if ($Model) { $jarvisArgs += @('--model', $Model) }
 if ($Console) { $jarvisArgs += '--no-tray' }
 & $python @jarvisArgs

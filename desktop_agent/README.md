@@ -42,7 +42,13 @@ He keeps these between sessions, along with anything you ask him to keep:
 
 Everything is stored only on this laptop, in
 `%USERPROFILE%\.openjarvis\jarvis-memory.json` (plain JSON you can read or
-edit). Delete the file to make him start over. It is never put in the
+edit). Delete the file to make him start over.
+
+To tell him about yourself in your own words, write in
+`%USERPROFILE%\.openjarvis\about-me.txt` (`notepad "$env:USERPROFILE\.openjarvis\about-me.txt"`).
+He re-reads it before every answer, so no restart is needed. Lines starting
+with `#` are ignored. Keep it to about a page: only the first 4000 characters
+are used, because the small model gets less accurate with long prompts. It is never put in the
 repository and is only sent to the local Jarvis server and Ollama. The phone
 app shares the same memory and commands (see `mobile/README.md`).
 
@@ -102,6 +108,25 @@ Then say or type (on the laptop or the phone app):
 Email searches cover the past week and use Gmail's own search, so the words
 you say must appear in the emails.
 
+## Control a window
+
+Jarvis can work in the window that was in front when you said "Hey Jarvis"
+(from the phone: the window in front on the laptop). He never touches other
+windows or the other monitors, and he uses the keyboard and Windows UI
+Automation, so the mouse pointer does not move.
+
+- "Hey Jarvis, type see you at 6."
+- "Hey Jarvis, press enter." / "press control plus S" / "press page down"
+- "Hey Jarvis, click Save." / "click the search box"
+- "Hey Jarvis, scroll down."
+- "Hey Jarvis, what can I click?"
+
+For safety he refuses terminals, PowerShell, admin tools, password managers
+and the lock screen, and never types into a password box. Clicking anything
+like Send, Delete, Buy, Pay, Submit, Close or Sign out, and keys like Alt+F4,
+Ctrl+W or Delete, waits until you say **yes**. "Press enter" does not ask, so
+check what you typed before sending a chat message that way.
+
 ## Ask about your screen
 
 Questions that mention the screen or "this" go to the vision model with a
@@ -112,12 +137,13 @@ screenshot, for example:
 - "Hey Jarvis, read this for me."
 
 Jarvis says "Let me take a look" and answers when the model is done. That
-takes **about 45 seconds** on this laptop's Arc GPU. The screenshot is taken only for
+takes **about 15 to 35 seconds** on this laptop's Arc GPU. The screenshot is taken only for
 these questions, kept in memory, sent only to Ollama on this PC, and never saved.
 
-`qwen3.5:2b` reads large, clear text well (dialogs, error messages) but can
-misread busy screens. A bigger vision model or the GPU makes it faster and
-more accurate.
+Jarvis uses `qwen3-vl:4b-instruct` (`ollama pull qwen3-vl:4b-instruct`) for chat
+and the screen. It got 20 of 20 on test questions where the older `qwen3.5:2b`
+got 16, at about 3 times the wait. To use another model, pass `-Model` to both
+`jarvis-phone-server.ps1` and `jarvis-desktop.ps1`.
 
 ## Tune
 
@@ -143,4 +169,5 @@ go to the local Ollama.
 and a few other phrases, checks the wake word fires only on the right ones, and
 sends one question through transcription and chat. It also checks how open,
 find and summarize requests are understood, without opening anything. Add `--vision` to also
-check that it reads a test error dialog correctly (about 30 seconds).
+check that it reads a test error dialog correctly (about 30 seconds), and
+`--window` to type into a small test window it opens for a few seconds.

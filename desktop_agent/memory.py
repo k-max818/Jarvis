@@ -17,6 +17,8 @@ from actions import _POLITE, normalize
 
 MEMORY_FILE = Path.home() / ".openjarvis" / "jarvis-memory.json"
 MAX_FACTS_IN_PROMPT = 40  # keeps the prompt small enough for the 2B model
+ABOUT_ME_FILE = Path.home() / ".openjarvis" / "about-me.txt"  # written by hand, read on every answer
+MAX_ABOUT_ME_CHARS = 4000
 
 QUESTIONS = [
     ("name", "What's your name?"),
@@ -117,4 +119,15 @@ class Memory:
         self.load()
         lines = [f"{LABELS[k]}: {v}" for k, v in self.profile.items() if k in LABELS and v]
         lines += [f"Noted {f['added']}: {f['text']}" for f in self.facts[-MAX_FACTS_IN_PROMPT:]]
+        if about := about_me():
+            lines.append(f"In their own words:\n{about}")
         return "\n".join(lines)
+
+
+def about_me(path: Path = ABOUT_ME_FILE) -> str:
+    """The user's hand-written notes about themselves; lines starting with # are skipped."""
+    if not path.exists():
+        return ""
+    text = "\n".join(l for l in path.read_text(encoding="utf-8-sig").splitlines() if not l.lstrip().startswith("#"))
+    # shortcut: cut at MAX_ABOUT_ME_CHARS so the 2B model stays accurate; raise it with a bigger model.
+    return text.strip()[:MAX_ABOUT_ME_CHARS]

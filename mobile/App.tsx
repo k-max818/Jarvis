@@ -42,7 +42,7 @@ const servedByJarvis =
 const DEFAULTS: Settings = {
   url: servedByJarvis ? location.origin : SERVER_URL,
   apiKey: '',
-  model: 'qwen3.5:2b',
+  model: 'qwen3-vl:4b-instruct',
   voice: true,
   voiceId: 'bm_george',
 };

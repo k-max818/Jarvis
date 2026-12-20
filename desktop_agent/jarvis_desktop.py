@@ -29,6 +29,7 @@ import soundfile as sf
 
 import actions
 import memory as mem
+import window_control
 from brain import (  # noqa: F401  (re-exported for selftest)
     SCREEN_WIDTH,
     Brain,
@@ -179,6 +180,8 @@ class JarvisDesktop(Brain):
                 chunk, _ = stream.read(CHUNK)
                 score = self.wake.predict(chunk[:, 0])[WAKE_MODEL]
                 if score >= self.threshold:
+                    # Before the chime or anything else can take focus: this is the window to control.
+                    self.target_window = window_control.foreground_window()
                     return True
         return False
 
@@ -335,7 +338,7 @@ def main() -> None:
         raise SystemExit("Jarvis Desktop is already running (check the tray icon). Quit it before starting another.")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", default="http://127.0.0.1:8000")
-    ap.add_argument("--model", default="qwen3.5:2b")
+    ap.add_argument("--model", default="qwen3-vl:4b-instruct")
     ap.add_argument("--voice", default="bm_george", help="Kokoro voice ID")
     ap.add_argument(
         "--threshold", type=float, default=0.5, help="wake sensitivity, 0-1; higher = fewer false wakes"
