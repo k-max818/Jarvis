@@ -96,6 +96,10 @@ def check_actions() -> None:
     reply = actions.run(p("open zzqx nonexistent thing"), lambda *_: "", launched.append)
     assert not launched and "couldn't find" in reply, reply
     assert actions.run(p("open downloads"), lambda *_: "", launched.append) == "Opening your downloads folder."
+    fake_apps = {"ollama": actions.Path("Ollama.lnk"), "word": actions.Path("Word.lnk")}
+    assert actions.sounds_like_app("olamo", fake_apps)[0] == "ollama"  # speech-to-text mishearing
+    assert actions.sounds_like_app("oh lama", fake_apps)[0] == "ollama"
+    assert actions.sounds_like_app("banana", fake_apps) is None
     assert all(actions.inside_user_folders(r) for r in actions.user_roots())
     assert not actions.inside_user_folders(actions.Path("C:/Windows/System32/cmd.exe"))
     print("PASS  laptop actions (parsing, app matching, safety)")

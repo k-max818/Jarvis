@@ -15,6 +15,7 @@ it did something after it really did. Safety rules:
 from __future__ import annotations
 
 import ctypes
+import difflib
 import os
 import re
 import time
@@ -185,6 +186,13 @@ def find_app(name: str, apps: dict[str, Path]) -> tuple[str, Path] | None:
     return key, apps[key]
 
 
+def sounds_like_app(name: str, apps: dict[str, Path]) -> tuple[str, Path] | None:
+    """Closest-spelled Start menu app, for names speech-to-text misheard ("olamo" -> Ollama)."""
+    squashed = {k.replace(" ", ""): k for k in apps}
+    close = difflib.get_close_matches(name.replace(" ", ""), list(squashed), n=1, cutoff=0.7)
+    return (squashed[close[0]], apps[squashed[close[0]]]) if close else None
+
+
 # -- files -------------------------------------------------------------------
 OPENABLE = {".txt", ".md", ".pdf", ".doc", ".docx", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx",
             ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".mkv",
@@ -303,6 +311,9 @@ def open_target(target: str, apps: dict[str, Path], startfile: Callable[[str], N
         print(f"  opening {files[0]}", flush=True)
         startfile(str(files[0]))
         return files[0].name
+    if (match := sounds_like_app(target, apps)) and not _BLOCKED_APPS.search(match[0]):
+        startfile(str(match[1]))
+        return match[1].stem
     raise LookupError(f"I couldn't find an app, website or file called {target}")
 
 
