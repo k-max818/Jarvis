@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import wave
+from collections.abc import Callable
 from pathlib import Path
 
 _SAMPLE_RATE = 16000
@@ -33,10 +34,12 @@ def record_until_silence(
     silence_seconds: float = _SILENCE_SECONDS,
     startup_silence_seconds: float = _STARTUP_SILENCE_SECONDS,
     max_seconds: float = _MAX_RECORD_SECONDS,
+    on_level: Callable[[float], None] | None = None,
 ) -> bytes:
     """Record from the default microphone until silence is detected.
 
-    Returns raw WAV bytes (16-bit mono).
+    Returns raw WAV bytes (16-bit mono). ``on_level`` gets the loudness of each
+    chunk while recording, for a level meter.
     Raises RuntimeError if sounddevice is not installed.
     """
     try:
@@ -68,6 +71,8 @@ def record_until_silence(
             frames.append(data)
 
             amplitude = _rms(data)
+            if on_level:
+                on_level(amplitude)
             if amplitude > silence_threshold:
                 has_speech = True
                 silence_count = 0

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import queue
 import re
 import threading
 import time
@@ -31,6 +32,7 @@ import soundfile as sf
 import actions
 import memory as mem
 import chat_models as models
+import hud
 import voiceprint
 import window_control
 from brain import (  # noqa: F401  (re-exported for selftest)
@@ -92,10 +94,18 @@ class JarvisDesktop(Brain):
         self.stopping = threading.Event()
         self.voiceprint = voiceprint.Voiceprint(threshold=voice_threshold)
         self.voice_check = voice_check
+        self.state, self.detail = "thinking", "starting"
+        self.turns: deque = deque(maxlen=20)  # what was said this session, for the display
+        self.typed: queue.Queue[str] = queue.Queue()  # requests typed in the display
+        self.talk_now = threading.Event()  # the display's sphere: listen without the wake word
+        self.last_window = 0  # the last window in front that was not the display
+        self._mic = (0.0, 0.0)  # (when, loudness 0-1)
+        self._voice: tuple[float, np.ndarray] | None = None  # (start, loudness per 50 ms) while speaking
         self.wake_audio = np.zeros(0, dtype=np.float32)  # "Hey Jarvis" itself, for the voice check
 
     # -- state -------------------------------------------------------------
     def set_state(self, state: str, detail: str = "") -> None:
+        self.state, self.detail = state, detail
         print(f"[{state}] {detail}".rstrip(), flush=True)
         self.on_state(state, detail)
 
@@ -103,6 +113,45 @@ class JarvisDesktop(Brain):
         (self.muted.set if muted else self.muted.clear)()
         sd.stop()  # also cuts Jarvis off mid-sentence
         self.set_state("muted" if muted else "idle")
+
+    # -- the display ---------------------------------------------------------
+    def level(self) -> float:
+        """How loud Jarvis or the microphone is right now, 0-1."""
+        now = time.monotonic()
+        if voice := self._voice:
+            i = int((now - voice[0]) / 0.05)
+            return float(voice[1][i]) if i < len(voice[1]) else 0.0
+        return self._mic[1] if now - self._mic[0] < 0.4 else 0.0
+
+    def hear_level(self, rms: float) -> None:
+        self._mic = (time.monotonic(), min(1.0, rms / 4000))
+
+    def record(self, **kw) -> bytes:
+        return record_until_silence(on_level=self.hear_level, **kw)
+
+    def stop_speaking(self) -> None:
+        if self.state == "speaking":
+            sd.stop()
+
+    def note_window(self) -> None:
+        hwnd = window_control.foreground_window()
+        if hwnd and not window_control.window_title(hwnd).startswith(hud.TITLE):
+            self.last_window = hwnd
+
+    def capture_screen(self) -> str:
+        """Screenshot, with the display moved out of the way if it is in front."""
+        import ctypes
+
+        hwnd = window_control.foreground_window()
+        covered = bool(hwnd) and window_control.window_title(hwnd).startswith(hud.TITLE)
+        if covered:
+            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 6)  # minimize
+            time.sleep(0.5)  # wait for the animation
+        try:
+            return capture_screen_jpeg_b64(self.screen_width)
+        finally:
+            if covered:
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # restore
 
     # -- server calls ------------------------------------------------------
     def transcribe(self, wav: bytes) -> str:
@@ -118,7 +167,7 @@ class JarvisDesktop(Brain):
 
     def answer_about_screen(self, question: str, history: list[dict] | None = None) -> str:
         """Screenshot now, then say a quick acknowledgement while the model reads it."""
-        image = capture_screen_jpeg_b64(self.screen_width)
+        image = self.capture_screen()
         result: dict = {}
 
         def work() -> None:
@@ -138,13 +187,23 @@ class JarvisDesktop(Brain):
         return result["reply"]
 
     def speak(self, text: str) -> None:
-        r = self.http.post(
-            "/v1/speech/synthesize", json={"text": for_speech(text), "voice_id": self.voice}
-        )
+        for _ in range(2):  # Smart App Control can block a voice file once, then allow it
+            r = self.http.post(
+                "/v1/speech/synthesize", json={"text": for_speech(text), "voice_id": self.voice}
+            )
+            if r.status_code < 500:
+                break
         r.raise_for_status()
         data, sr = sf.read(io.BytesIO(r.content), dtype="float32")
-        sd.play(data, sr)
-        sd.wait()
+        step = max(1, sr // 20)
+        mono = data if data.ndim == 1 else data.mean(axis=1)
+        loud = np.array([np.sqrt(np.mean(mono[i : i + step] ** 2)) for i in range(0, len(mono), step)])
+        self._voice = (time.monotonic(), np.minimum(1, loud * 5))
+        try:
+            sd.play(data, sr)
+            sd.wait()
+        finally:
+            self._voice = None
 
     # -- getting to know the user -------------------------------------------
     def ask(self, question: str) -> str:
@@ -153,7 +212,7 @@ class JarvisDesktop(Brain):
         self.speak(question)
         self.set_state("listening", "your answer")
         tone([660, 880])
-        answer = self.transcribe(record_until_silence(max_seconds=30))
+        answer = self.transcribe(self.record(max_seconds=30))
         print(f"  you: {answer}", flush=True)
         return answer
 
@@ -180,27 +239,34 @@ class JarvisDesktop(Brain):
 
     # -- main loop ---------------------------------------------------------
     def wait_for_wake_word(self) -> bool:
-        """Block until the wake word is heard. False if muted or stopping."""
+        """Block until the wake word or the display's talk button. False if muted, stopping or typed to."""
         self.wake.reset()
         recent: deque = deque(maxlen=WAKE_AUDIO_CHUNKS)
         with sd.InputStream(
             samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
         ) as stream:
-            while not (self.stopping.is_set() or self.muted.is_set()):
+            while not (self.stopping.is_set() or self.muted.is_set() or not self.typed.empty()):
                 chunk, _ = stream.read(CHUNK)
+                self.hear_level(float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))))
+                self.note_window()
+                if self.talk_now.is_set():
+                    self.talk_now.clear()
+                    self.wake_audio = np.zeros(0, dtype=np.float32)
+                    self.target_window = self.last_window
+                    return True
                 recent.append(chunk[:, 0])
                 score = self.wake.predict(chunk[:, 0])[WAKE_MODEL]
                 if score >= self.threshold:
                     self.wake_audio = np.concatenate(recent).astype(np.float32) / 32768
                     # Before the chime or anything else can take focus: this is the window to control.
-                    self.target_window = window_control.foreground_window()
+                    self.target_window = self.last_window
                     return True
         return False
 
     def handle_request(self) -> None:
         self.set_state("listening", "go ahead")
         tone([660, 880])
-        wav = record_until_silence()
+        wav = self.record()
         if self.muted.is_set() or not self.is_my_voice(wav):
             return
         self.set_state("thinking", "transcribing")
@@ -208,9 +274,17 @@ class JarvisDesktop(Brain):
         if not text:
             self.set_state("idle", "heard nothing")
             return
+        self.answer(text)
+
+    def answer(self, text: str) -> None:
+        """Carry out a spoken or typed request. Typed ones work while muted, without speaking."""
+        self.turns.append({"at": time.strftime("%H:%M"), "who": "you", "text": text})
         self.set_state("thinking", f"you: {text}")
         reply = self.respond(text)
-        if self.muted.is_set() or not reply:
+        if not reply:
+            return
+        self.turns.append({"at": time.strftime("%H:%M"), "who": "jarvis", "text": reply})
+        if self.muted.is_set():
             return
         self.set_state("speaking", f"jarvis: {reply}")
         self.speak(reply)
@@ -232,8 +306,8 @@ class JarvisDesktop(Brain):
         return ok
 
     def learn_voice(self) -> str:
-        """Record the enrollment sentences. Reaching here already passed the voice check,
-        so only the current user can replace or remove their voiceprint."""
+        """Record the enrollment sentences. A spoken request already passed the voice check, so
+        only the current user, or someone typing at this laptop, can replace the voiceprint."""
         self.speak("I'll learn your voice. After each chime, read back the sentence I say.")
         clips = []
         for sentence in voiceprint.ENROLL_SENTENCES:
@@ -243,7 +317,7 @@ class JarvisDesktop(Brain):
             self.speak(f"Please say: {sentence}")
             self.set_state("listening", "repeat the sentence")
             tone([660, 880])
-            pcm = voiceprint.wav_to_pcm(record_until_silence(max_seconds=15))
+            pcm = voiceprint.wav_to_pcm(self.record(max_seconds=15))
             if len(pcm) >= 1.5 * voiceprint.SAMPLE_RATE:
                 clips.append(pcm)
         if len(clips) < 3:
@@ -264,13 +338,18 @@ class JarvisDesktop(Brain):
                 self.set_state("error", f"Skipping the questions for now: {e}")
         self.set_state("idle", 'say "Hey Jarvis"')
         while not self.stopping.is_set():
-            if self.muted.is_set():
-                time.sleep(0.2)
-                continue
             try:
-                if not self.wait_for_wake_word():
+                if not self.typed.empty():
+                    self.target_window = self.last_window
+                    self.answer(self.typed.get())
+                elif self.muted.is_set():
+                    self.note_window()
+                    time.sleep(0.2)
                     continue
-                self.handle_request()
+                elif not self.wait_for_wake_word():
+                    continue
+                else:
+                    self.handle_request()
             except httpx.ConnectError:
                 self.set_state("error", "I can't reach the Jarvis server. Is it running?")
                 tone([330, 247])
@@ -283,7 +362,15 @@ class JarvisDesktop(Brain):
             except sd.PortAudioError as e:
                 self.set_state("error", f"Microphone problem: {e}")
                 time.sleep(3)
-            if not self.muted.is_set():
+            except Exception as e:  # one failed request (a timeout, say) must not end listening
+                self.set_state("error", "That took too long. Please try again."
+                               if isinstance(e, httpx.TimeoutException) else f"Something failed: {e}")
+                tone([330, 247])
+                time.sleep(3)  # long enough to read
+            self.talk_now.clear()  # a click made while busy must not start listening now
+            if self.muted.is_set():
+                self.set_state("muted")
+            else:
                 self.set_state("idle", 'say "Hey Jarvis"')
 
 
@@ -306,7 +393,7 @@ def icon_image(state: str):
     return img
 
 
-def run_with_tray(agent: JarvisDesktop) -> None:
+def run_with_tray(agent: JarvisDesktop, display: hud.Hud | None) -> None:
     import pystray
 
     def on_state(state: str, detail: str) -> None:
@@ -332,6 +419,7 @@ def run_with_tray(agent: JarvisDesktop) -> None:
         icon_image("idle"),
         "Jarvis",
         menu=pystray.Menu(
+            pystray.MenuItem("Open display", lambda _i, _m: display.open(), default=True, visible=display is not None),
             pystray.MenuItem(
                 "Mute",
                 lambda _i, _m: agent.set_muted(not agent.muted.is_set()),
@@ -429,13 +517,18 @@ def main() -> None:
         voice_check=not args.no_voice_check,
         screen_width=args.screen_width,
     )
+    display: hud.Hud | None = hud.Hud(agent)
+    if display.start():
+        display.open()
+    else:
+        display = None
     if args.no_tray:
         try:
             agent.run()
         except KeyboardInterrupt:
             agent.stopping.set()
     else:
-        run_with_tray(agent)
+        run_with_tray(agent, display)
 
 
 if __name__ == "__main__":

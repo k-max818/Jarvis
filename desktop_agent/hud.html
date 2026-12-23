@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Jarvis display</title>
+<style>
+:root{color-scheme:dark;--ink:#dcf4f9;--dim:#83a9b4;--line:#17394a;--cyan:#4fd8eb;--warn:#ffb454;--glow:#4fd8eb}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(ellipse at 50% 42%,#0a2733 0,#061720 38%,#030a10 78%);color:var(--ink);
+  font:16px/1.45 Bahnschrift,"DIN Alternate","Segoe UI",sans-serif;font-variant-numeric:tabular-nums;
+  display:grid;grid-template:auto minmax(0,1fr) auto/minmax(220px,300px) minmax(0,1fr) minmax(220px,300px);
+  gap:12px 28px;padding:22px 30px}
+h1,h2,p,ul{margin:0;padding:0}ul{list-style:none}
+h2{font-size:15px;font-weight:400;color:var(--cyan);padding-bottom:7px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;min-height:44px}
+button:disabled{cursor:default}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+header{grid-column:1/-1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
+h1{font-size:30px;font-weight:600;letter-spacing:.04em}
+#clock{font-size:42px;font-weight:300;line-height:1;text-align:center}
+#date{color:var(--dim);text-align:center;font-size:15px;margin-top:4px}
+#tools{justify-self:end;display:flex;gap:8px}
+#tools button,#quick button{border:1px solid var(--line);padding:0 16px;color:var(--ink);background:#08202b99}
+#tools button:hover,#quick button:hover{border-color:var(--cyan)}
+aside{grid-row:2/4;display:flex;flex-direction:column;gap:26px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0}
+.row b{font-weight:400;color:var(--dim)}
+.warn{color:var(--warn)}
+.bar{height:3px;background:var(--line);margin-bottom:7px}.bar i{display:block;height:100%;background:var(--cyan);transition:width .6s}
+.bar.high i{background:var(--warn)}
+#models button{display:block;width:100%;text-align:left;padding:9px 12px;border-left:0;margin-bottom:4px;background:#08202b66}
+#models button small{display:block;color:var(--dim);font-size:14px}
+#models button:not(:disabled):hover{background:#0d3140}
+#models button[aria-pressed=true]{background:var(--cyan);color:#03202a}
+#models button[aria-pressed=true] small{color:#0a4250}
+#models button:disabled{opacity:.6}
+main{grid-column:2;grid-row:2;display:flex;flex-direction:column;align-items:center;min-height:0}
+#orb{flex:1 1 0;min-height:200px;width:100%;position:relative;padding:0}
+#orb canvas{position:absolute;inset:0;width:100%;height:100%}
+#now{font-size:24px;color:var(--glow);text-align:center;transition:color .4s}
+#hint{color:var(--dim);text-align:center;font-size:15px;min-height:22px}
+#said{width:min(100%,720px);text-align:center;height:116px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding-top:8px}
+#you{color:var(--dim)}#jarvis{font-size:20px;line-height:1.4;margin-top:4px}
+#log li{padding:7px 0;border-bottom:1px solid #0e2834;font-size:15px;overflow-wrap:anywhere}
+#log li time{color:var(--dim);font-size:13px;float:right;margin-left:8px}
+#log .me{color:var(--dim)}
+footer{grid-column:2;grid-row:3;display:grid;gap:10px;justify-items:center}
+form{display:flex;width:min(100%,760px);border:1px solid var(--cyan);background:#061a24}
+#text{flex:1;background:none;border:0;padding:0 18px;height:52px;font-size:18px;outline-offset:-2px}
+#text::placeholder{color:var(--dim)}
+form button{padding:0 24px;background:var(--cyan);color:#03202a;font-weight:600}
+form button:hover{background:#8beaf6}
+#quick{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+@media(max-width:980px){body{height:auto;min-height:100%;display:flex;flex-direction:column;padding:16px}
+  header{grid-template-columns:1fr auto;gap:12px}#tools{grid-column:1/-1;justify-self:start}#clock,#date{text-align:right}
+  main{order:1}footer{order:2}aside{order:3;overflow:visible}#orb{flex:none;height:46vh}form,#said{width:100%}}
+@media(max-height:760px) and (min-width:981px){#said{height:96px}#jarvis{font-size:17px}aside{gap:16px}.row{padding:2px 0}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Jarvis</h1>
+  <div><div id="clock"></div><div id="date"></div></div>
+  <div id="tools"><button id="mute" type="button">Mute</button><button id="full" type="button">Full screen</button></div>
+</header>
+<aside aria-label="Laptop">
+  <section><h2>This laptop</h2><div id="system"></div></section>
+  <section><h2>Connections</h2><div id="links"></div></section>
+  <section><h2>What I know about you</h2><div id="know"></div></section>
+</aside>
+<main>
+  <button id="orb" type="button" aria-label="Talk to Jarvis"><canvas></canvas></button>
+  <p id="now" role="status">Connecting</p>
+  <p id="hint"></p>
+  <div id="said" aria-live="polite"><p id="you"></p><p id="jarvis"></p></div>
+</main>
+<aside aria-label="Models and conversation">
+  <section><h2>Model</h2><div id="models"></div></section>
+  <section><h2>Earlier</h2><ul id="log"></ul></section>
+</aside>
+<footer>
+  <form id="ask"><input id="text" autocomplete="off" maxlength="2000" placeholder="Ask or tell Jarvis something" aria-label="Message to Jarvis"><button>Send</button></form>
+  <div id="quick"></div>
+</footer>
+<script>
+{
+const $=id=>document.getElementById(id);
+const COLORS={idle:'#4fd8eb',listening:'#4aa8ff',thinking:'#9c95ff',speaking:'#d09bff',muted:'#7d8f96',error:'#ff7a66',offline:'#7d8f96'};
+const WORDS={idle:'Standing by',listening:'Listening',thinking:'Thinking',speaking:'Speaking',muted:'Muted',error:'Something went wrong',offline:'Jarvis Desktop is not running'};
+let s={state:'offline',level:0,turns:[],models:[],system:{},links:[],know:{}},note='',noteUntil=0;
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const put=(id,key,make)=>{const n=$(id),k=JSON.stringify(key);if(n.dataset.k!==k){n.dataset.k=k;n.replaceChildren(...make())}};
+const row=(a,b,warn)=>el('div',{className:'row'},el('b',{textContent:a}),el('span',{textContent:b,className:warn?'warn':''}));
+
+async function act(body){
+  try{
+    const r=await fetch('/do',{method:'POST',headers:{'X-Jarvis':'1','Content-Type':'application/json'},body:JSON.stringify(body)});
+    const m=(await r.json()).message;
+    if(m){note=m;noteUntil=Date.now()+6000}
+  }catch{note='Jarvis Desktop is not answering.';noteUntil=Date.now()+6000}
+}
+const say=text=>act({act:'say',text});
+
+function draw(){
+  const {state}=s,color=COLORS[state]||COLORS.idle;
+  document.documentElement.style.setProperty('--glow',color);
+  $('now').textContent=WORDS[state]||state;
+  $('hint').textContent=Date.now()<noteUntil?note:
+    state==='idle'?'Say "Hey Jarvis" or click the sphere':
+    state==='speaking'?'Click the sphere to stop':
+    state==='error'?s.detail:state==='muted'?'The microphone is off. You can still type.':'';
+  $('orb').disabled=!['idle','speaking'].includes(state);
+  $('orb').setAttribute('aria-label',state==='speaking'?'Stop speaking':'Talk to Jarvis');
+  $('mute').textContent=s.muted?'Unmute':'Mute';
+  const t=s.turns,lastYou=t.findLast(x=>x.who==='you'),last=t.at(-1);
+  $('you').textContent=lastYou?.text||'';
+  $('jarvis').textContent=last?.who==='jarvis'?last.text:'';
+  put('system',s.system,()=>Object.entries(s.system).flatMap(([k,v])=>{
+    const high=k==='Battery'?v<=20:v>=90,i=el('i');i.style.width=v+'%';
+    return [row(k,v+'%',high),el('div',{className:'bar'+(high?' high':'')},i)]}));
+  put('links',s.links,()=>s.links.map(l=>row(l.name,l.ok?l.yes:l.no,!l.ok)));
+  put('know',s.know,()=>'notes' in s.know?[row('Name',s.know.name||'Not told yet',!s.know.name),row('Things to remember',s.know.notes),
+    row('About-me file',s.know.about?s.know.about.toLocaleString()+' characters':'Empty',!s.know.about)]:[]);
+  put('models',s.models,()=>s.models.map(m=>{
+    const b=el('button',{type:'button',disabled:!m.ready,onclick:()=>act({act:'model',key:m.key})},m.label,el('small',{textContent:m.ready?m.about:'Needs a key in cloud-keys.env'}));
+    b.setAttribute('aria-pressed',m.on);return b}));
+  const old=t.slice(0,last?.who==='jarvis'?-2:-1).slice(-8).reverse();
+  put('log',old,()=>old.length?old.map(x=>el('li',{className:x.who==='you'?'me':''},el('time',{textContent:x.at}),x.text)):[el('li',{className:'me',textContent:'Nothing yet this session.'})]);
+  const q=['What\'s on my screen?','Summarize my clipboard','Open Chrome'];
+  if(s.know.gmail)q.unshift('Check my email');
+  if(s.know.voice===false)q.unshift('Learn my voice');
+  put('quick',q,()=>q.map(x=>el('button',{type:'button',textContent:x,onclick:()=>say(x)})));
+}
+async function poll(){
+  try{const r=await fetch('/state',{signal:AbortSignal.timeout(3000)});if(!r.ok)throw 0;s=await r.json()}
+  catch{s={...s,state:'offline',level:0}}
+  draw();setTimeout(poll,s.state==='offline'?1500:120);
+}
+function tick(){
+  const d=new Date();
+  $('clock').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+  $('date').textContent=d.toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'});
+}
+$('orb').onclick=()=>act({act:s.state==='speaking'?'stop':'talk'});
+$('mute').onclick=()=>act({act:'mute'});
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+document.onfullscreenchange=()=>$('full').textContent=document.fullscreenElement?'Exit full screen':'Full screen';
+$('ask').onsubmit=e=>{e.preventDefault();const v=$('text').value.trim();if(v){say(v);$('text').value=''}};
+
+// The sphere: a globe of points that swells with the real sound level, inside a seconds dial.
+const cv=$('orb').firstElementChild,g=cv.getContext('2d'),still=matchMedia('(prefers-reduced-motion:reduce)');
+const N=1100,pts=Array.from({length:N},(_,i)=>{const y=1-2*(i+.5)/N,r=Math.sqrt(1-y*y),a=i*2.399963;return [Math.cos(a)*r,y,Math.sin(a)*r,Math.sin(i*12.9898)*.5+.5]});
+let W=0,H=0,level=0,spin=0,before=0,rgb=[79,216,235];
+const fit=new ResizeObserver(()=>{const k=devicePixelRatio;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*k;cv.height=H*k;g.setTransform(k,0,0,k,0,0)});fit.observe(cv);
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min(.05,(now-before)/1000);before=now;
+  const goal=COLORS[s.state]||COLORS.idle;
+  rgb=rgb.map((c,i)=>c+(parseInt(goal.slice(1+i*2,3+i*2),16)-c)*Math.min(1,dt*5));
+  const ink=a=>`rgba(${rgb.map(Math.round)},${a})`;
+  level+=((s.level||0)-level)*Math.min(1,dt*10);
+  if(!still.matches)spin+=dt*({thinking:1.1,speaking:.45,listening:.3,muted:.04,offline:0}[s.state]??.16);
+  g.clearRect(0,0,W,H);
+  const cx=W/2,cy=H/2,R=Math.min(W,H)*.49,ball=R*.76,tilt=.38;
+  const halo=g.createRadialGradient(cx,cy,0,cx,cy,R);halo.addColorStop(0,ink(.34+level*.3));halo.addColorStop(.7,ink(.05));halo.addColorStop(1,ink(0));
+  g.fillStyle=halo;g.beginPath();g.arc(cx,cy,R,0,7);g.fill();
+  const sec=new Date().getSeconds();
+  for(let i=0;i<60;i++){const a=i/60*Math.PI*2-Math.PI/2,l=i%5?.035:.065;g.strokeStyle=ink(i<=sec?.95:.22);g.lineWidth=i%5?1.5:2.5;
+    g.beginPath();g.moveTo(cx+Math.cos(a)*R*(1-l),cy+Math.sin(a)*R*(1-l));g.lineTo(cx+Math.cos(a)*R,cy+Math.sin(a)*R);g.stroke()}
+  g.lineWidth=1;g.strokeStyle=ink(.35);
+  for(const k of [0,1,2]){const a=spin*(k%2?-.6:.5)+k*2.1;g.beginPath();g.arc(cx,cy,R*(.87-k*.025),a,a+1.3+k*.5);g.stroke()}
+  const cs=Math.cos(spin),sn=Math.sin(spin),ct=Math.cos(tilt),st=Math.sin(tilt);
+  for(const [x,y,z,r] of pts){
+    const push=1+level*(.1+r*.32),x1=x*cs+z*sn,z1=z*cs-x*sn,y2=y*ct-z1*st,z2=z1*ct+y*st,p=1/(1.9-z2*.45)*1.55;
+    g.fillStyle=r>.93&&z2>0?'#fff':ink(.22+(z2+1)*.39);
+    const d=(1+(z2+1)*.95)*(r>.93?1.7:1)*ball/190;g.fillRect(cx+x1*ball*push*p-d/2,cy+y2*ball*push*p-d/2,d,d);
+  }
+}
+tick();setInterval(tick,1000);poll();requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

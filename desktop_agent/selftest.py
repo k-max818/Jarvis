@@ -26,6 +26,7 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 import actions  # noqa: E402
 import memory  # noqa: E402
 import chat_models as models  # noqa: E402
+import hud  # noqa: E402
 import voiceprint  # noqa: E402
 import window_control  # noqa: E402
 from brain import Brain  # noqa: E402
@@ -114,12 +115,13 @@ def check_models(agent: JarvisDesktop) -> None:
         "Switch to Claude.": "claude", "Hey Jarvis, switch to cloud": "claude", "use opus": "claude",
         "Change the model to Nvidia": "nvidia", "switch to Lightning": "lightning",
         "Switch back to the local model": "local", "switch to Olamo": "local",
+        "Lightning": "lightning", "Claude.": "claude",
     }.items():
         assert p(text) == ("switch", want), (text, p(text))
     for text in ["next model", "Switch models.", "change the model"]:
         assert p(text) == ("next", None), text
     assert p("What model are you using?") == p("which models do you have") == ("which", None)
-    for text in ["switch to Chrome", "Use the calculator", "What is a language model?", "open Claude", "go to google"]:
+    for text in ["switch to Chrome", "Use the calculator", "What is a language model?", "open Claude", "go to google", "Fast.", "What is lightning?"]:
         assert p(text) is None, text
 
     keys, ask, look_local = models.KEYS_FILE, models.ask, agent.chat_local
@@ -156,6 +158,39 @@ def check_models(agent: JarvisDesktop) -> None:
         models.KEYS_FILE, models.ask, agent.chat_local = keys, ask, look_local
         agent.__dict__.pop("system_prompt", None)
     print("PASS  model switching (commands, keys, privacy, fallback)")
+
+
+def check_display(agent: JarvisDesktop) -> None:
+    """The display's page, live state and buttons, and that other websites can't use them."""
+    import httpx
+
+    display = hud.Hud(agent, port=8012)
+    assert display.start(), "port 8012 is in use"
+    display.refresh()
+    web = httpx.Client(base_url="http://127.0.0.1:8012")
+    ours = {"X-Jarvis": "1"}
+    try:
+        assert "Jarvis display" in web.get("/").text
+        state = web.get("/state").json()
+        assert [m["key"] for m in state["models"]] == ["local", "claude", "nvidia", "lightning"] and state["links"][0]["ok"]
+        assert "KEY" not in web.get("/state").text and "sk-ant" not in web.get("/state").text
+        assert web.get("/state", headers={"Host": "evil.example"}).status_code == 403
+        assert web.post("/do", json={"act": "say", "text": "x"}).status_code == 403 and agent.typed.empty()
+        assert web.post("/do", headers=ours, content=b"[]").status_code == 400
+        web.post("/do", headers=ours, json={"act": "say", "text": " what model are you using? "})
+        assert agent.typed.get(timeout=1) == "what model are you using?"
+        web.post("/do", headers=ours, json={"act": "talk"})
+        assert agent.talk_now.is_set()
+    finally:
+        agent.talk_now.clear()
+        display.server.shutdown()
+        display.server.server_close()
+    agent.muted.set()  # typed requests are answered on screen, silently, while muted
+    agent.answer("what model are you using?")
+    agent.muted.clear()
+    assert [t["who"] for t in agent.turns] == ["you", "jarvis"] and "4 models" in agent.turns[-1]["text"], agent.turns
+    agent.turns.clear()
+    print("PASS  display (live state, buttons, refuses other websites)")
 
 
 def check_window_control(agent: JarvisDesktop) -> None:
@@ -352,7 +387,7 @@ def check_memory(agent: JarvisDesktop) -> bool:
     for q in ["Do you remember what I said?", "Open Chrome", "What's my name?"]:
         assert p(q) is None, q
 
-    real = agent.memory
+    real, real_about_me = agent.memory, memory.about_me
     agent.memory = memory.Memory(Path(tempfile.mkdtemp()) / "memory.json")
     try:
         assert agent.memory.needs_onboarding and agent.memory.address == "sir"
@@ -369,6 +404,7 @@ def check_memory(agent: JarvisDesktop) -> bool:
         about = agent.memory.path.with_name("about-me.txt")
         about.write_text("# a comment\nI play bass.\n", encoding="utf-8")
         assert memory.about_me(about) == "I play bass." and memory.about_me(about.with_name("none.txt")) == ""
+        memory.about_me = lambda *_: ""  # the user's real file would answer for the made-up one
         agent.respond("Remember that my favorite food is jollof rice.")
         t = time.time()
         reply = agent.chat("What's my name, and what's my favorite food?")
@@ -376,7 +412,7 @@ def check_memory(agent: JarvisDesktop) -> bool:
         print(f"{'PASS' if ok else 'FAIL'}  memory in chat {time.time() - t:.0f}s: {reply!r}")
         return ok
     finally:
-        agent.memory = real
+        agent.memory, memory.about_me = real, real_about_me
         del agent.ask, agent.speak  # back to the real methods
 
 
@@ -418,6 +454,7 @@ def main() -> int:
     agent.history = []
     check_email_and_calls(agent)
     check_models(agent)
+    check_display(agent)
     check_window_control(agent)
     ok &= check_voice(agent, say)
     ok &= check_memory(agent)
