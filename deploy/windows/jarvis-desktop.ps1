@@ -17,7 +17,7 @@
 [CmdletBinding()]
 param(
     [double] $Threshold = 0.5,
-    [string] $Voice = 'bm_george',
+    [string] $Voice = 'bm_daniel',
     [string] $Mic,
     [string] $Model,
     [double] $VoiceThreshold = 0,

@@ -36,6 +36,7 @@ from jarvis_desktop import (  # noqa: E402
     WAKE_MODEL,
     JarvisDesktop,
     for_speech,
+    sentences,
     wants_screen,
 )
 
@@ -115,13 +116,14 @@ def check_models(agent: JarvisDesktop) -> None:
         "Switch to Claude.": "claude", "Hey Jarvis, switch to cloud": "claude", "use opus": "claude",
         "Change the model to Nvidia": "nvidia", "switch to Lightning": "lightning",
         "Switch back to the local model": "local", "switch to Olamo": "local",
-        "Lightning": "lightning", "Claude.": "claude",
+        "Lightning": "lightning", "So I switch to an Emotron Lightning": "lightning", "Claude.": "claude",
     }.items():
         assert p(text) == ("switch", want), (text, p(text))
     for text in ["next model", "Switch models.", "change the model"]:
         assert p(text) == ("next", None), text
     assert p("What model are you using?") == p("which models do you have") == ("which", None)
-    for text in ["switch to Chrome", "Use the calculator", "What is a language model?", "open Claude", "go to google", "Fast.", "What is lightning?"]:
+    for text in ["switch to Chrome", "Use the calculator", "What is a language model?", "open Claude", "go to google", "Fast.", "What is lightning?",
+                 "How do I switch to a new school?"]:
         assert p(text) is None, text
 
     keys, ask, look_local = models.KEYS_FILE, models.ask, agent.chat_local
@@ -148,6 +150,13 @@ def check_models(agent: JarvisDesktop) -> None:
             agent.chat("more", phone + [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}])
             assert [m["content"] for m in sent[-1][2]] == ["hi", "yo", "more"], sent[-1]
 
+            assert "It is now " in sent[-1][1]
+            count = len(sent)
+            for q in ["Who am I?", "What do you know about me?", "What's my major?"]:
+                assert agent.chat(q, []) == "local reply" and len(sent) == count, q  # never sent to NVIDIA
+            agent.chat("tell me a joke", [{"role": "user", "content": "Who am I?"}, {"role": "assistant", "content": "SECRET"}])
+            assert "SECRET" not in str(sent[-1]) and len(sent) == count + 1, sent[-1]
+
             def broken(*_):
                 raise models.ModelError("its key was rejected")
 
@@ -158,6 +167,34 @@ def check_models(agent: JarvisDesktop) -> None:
         models.KEYS_FILE, models.ask, agent.chat_local = keys, ask, look_local
         agent.__dict__.pop("system_prompt", None)
     print("PASS  model switching (commands, keys, privacy, fallback)")
+
+
+def check_speaking() -> None:
+    """Sentences play in order, starting before the last is made, and stop when asked."""
+    agent = JarvisDesktop("http://127.0.0.1:8000", "x", "m", "v", 0.5)
+    made, played = [], []
+
+    def synthesize(text):
+        time.sleep(0.05)
+        made.append(text)
+        return text, 1
+
+    def play(data, _sr):
+        played.append((data, len(made)))
+        if stop_after == len(played):
+            agent.hush.set()
+        time.sleep(0.05)
+
+    agent.synthesize, agent.play = synthesize, play
+    said = [f"This is sentence number {n}." for n in range(4)]
+    stop_after = 0
+    agent.speak(" ".join(said))
+    assert [p[0] for p in played] == said and played[0][1] < 4, played
+    played.clear()
+    stop_after = 2
+    agent.speak(" ".join(said))
+    assert len(played) == 2, played
+    print("PASS  speaking sentence by sentence, and stopping")
 
 
 def check_display(agent: JarvisDesktop) -> None:
@@ -188,7 +225,7 @@ def check_display(agent: JarvisDesktop) -> None:
     agent.muted.set()  # typed requests are answered on screen, silently, while muted
     agent.answer("what model are you using?")
     agent.muted.clear()
-    assert [t["who"] for t in agent.turns] == ["you", "jarvis"] and "4 models" in agent.turns[-1]["text"], agent.turns
+    assert [t["who"] for t in agent.turns] == ["you", "jarvis"] and all(m.label in agent.turns[-1]["text"] for m in models.MODELS), agent.turns
     agent.turns.clear()
     print("PASS  display (live state, buttons, refuses other websites)")
 
@@ -418,6 +455,10 @@ def check_memory(agent: JarvisDesktop) -> bool:
 
 def main() -> int:
     assert for_speech("**Hi** `there`") == "Hi there"
+    assert sentences("Yes. It is 3.5 miles away. Shall I open the map for you?") == [
+        "Yes. It is 3.5 miles away.", "Shall I open the map for you?"]
+    assert sentences("") == [] and sentences("No full stop") == ["No full stop"]
+    check_speaking()
     for q in ["What's on my screen?", "whats this", "What does this error mean?", "Read this for me"]:
         assert wants_screen(q), q
     for q in ["What is the capital of France?", "Tell me a joke", "What is two plus two?"]:

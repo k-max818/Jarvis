@@ -5,87 +5,112 @@
 <meta name="viewport" content="width=device-width">
 <title>Jarvis display</title>
 <style>
-:root{color-scheme:dark;--ink:#dcf4f9;--dim:#83a9b4;--line:#17394a;--cyan:#4fd8eb;--warn:#ffb454;--glow:#4fd8eb}
+:root{color-scheme:dark;--ink:#f3f6f7;--dim:#98a2a7;--card:#15191bd9;--inset:#1f2426;--line:#ffffff14;--cyan:#5ac8fa;--blue:#0a7cff;--ok:#30d158;--warn:#ff9f0a}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0}
-body{background:radial-gradient(ellipse at 50% 42%,#0a2733 0,#061720 38%,#030a10 78%);color:var(--ink);
-  font:16px/1.45 Bahnschrift,"DIN Alternate","Segoe UI",sans-serif;font-variant-numeric:tabular-nums;
-  display:grid;grid-template:auto minmax(0,1fr) auto/minmax(220px,300px) minmax(0,1fr) minmax(220px,300px);
-  gap:12px 28px;padding:22px 30px}
+body{background:radial-gradient(ellipse at 50% 34%,#0c313b 0,#071a20 36%,#03090b 74%);color:var(--ink);
+  font:15px/1.4 Inter,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;
+  display:grid;grid-template:auto minmax(0,1fr) auto/minmax(230px,300px) minmax(0,1fr) minmax(230px,300px);gap:16px 32px;padding:22px 28px}
 h1,h2,p,ul{margin:0;padding:0}ul{list-style:none}
-h2{font-size:15px;font-weight:400;color:var(--cyan);padding-bottom:7px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+h2{font-size:13px;font-weight:600;color:var(--dim);margin-bottom:10px}
 button,input{font:inherit;color:inherit}
 button{background:none;border:0;cursor:pointer;min-height:44px}
 button:disabled{cursor:default}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
 :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 header{grid-column:1/-1;display:grid;grid-template-columns:1fr auto 1fr;align-items:center}
-h1{font-size:30px;font-weight:600;letter-spacing:.04em}
-#clock{font-size:42px;font-weight:300;line-height:1;text-align:center}
-#date{color:var(--dim);text-align:center;font-size:15px;margin-top:4px}
+#brand{display:flex;align-items:center;gap:14px}
+h1{font-size:28px;font-weight:700;letter-spacing:-.02em}
+#online{border:1px solid var(--line);border-radius:99px;background:var(--card);padding:5px 13px;font-size:13px;color:#cdd5d8;white-space:nowrap}
+.dot::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--d,#6b7478);margin-right:8px;vertical-align:1px}
+.ok{--d:var(--ok)}.alert{--d:var(--warn)}
+#clock{font-size:46px;font-weight:300;line-height:1;text-align:center;letter-spacing:-.01em}
+#date{color:var(--dim);text-align:center;margin-top:5px}
 #tools{justify-self:end;display:flex;gap:8px}
-#tools button,#quick button{border:1px solid var(--line);padding:0 16px;color:var(--ink);background:#08202b99}
-#tools button:hover,#quick button:hover{border-color:var(--cyan)}
-aside{grid-row:2/4;display:flex;flex-direction:column;gap:26px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0}
-.row b{font-weight:400;color:var(--dim)}
-.warn{color:var(--warn)}
-.bar{height:3px;background:var(--line);margin-bottom:7px}.bar i{display:block;height:100%;background:var(--cyan);transition:width .6s}
-.bar.high i{background:var(--warn)}
-#models button{display:block;width:100%;text-align:left;padding:9px 12px;border-left:0;margin-bottom:4px;background:#08202b66}
-#models button small{display:block;color:var(--dim);font-size:14px}
-#models button:not(:disabled):hover{background:#0d3140}
-#models button[aria-pressed=true]{background:var(--cyan);color:#03202a}
-#models button[aria-pressed=true] small{color:#0a4250}
+#tools button,#quick button{display:flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:99px;padding:0 18px;background:var(--card);font-weight:500}
+#tools button:hover,#quick button:hover{background:#2a3134}
+aside{grid-row:2/4;display:flex;flex-direction:column;gap:14px;overflow-y:auto;scrollbar-width:none}
+aside section{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px 20px;flex:none}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:5px 0}
+.row b{font-weight:500;white-space:nowrap}.row span{color:var(--dim);text-align:right}
+#system .row{padding:4px 0 5px}#system .row span{color:var(--ink);font-weight:600}
+#system .row .warn,.note{color:var(--warn)}
+.note{font-size:13px;margin-top:4px}
+.bar{height:5px;border-radius:9px;background:#ffffff17;margin-bottom:8px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:9px;background:var(--cyan);transition:width .6s}
+.bar.good i{background:var(--ok)}.bar.high i{background:var(--warn)}
+#models{display:grid;gap:7px}
+#models button{display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;padding:9px 14px;border:1px solid var(--line);border-radius:14px;background:var(--inset);font-weight:600}
+#models small{display:block;color:var(--dim);font-size:13px;font-weight:400}
+#models button:not(:disabled):hover{background:#2a3134}
+#models button[aria-pressed=true]{background:#1d3c49;border-color:#3f8199}
+#models button[aria-pressed=true] small{color:#b0c6cf}
 #models button:disabled{opacity:.6}
+.tick{width:22px;height:22px;border-radius:50%;border:1.5px solid #5b6569;display:grid;place-items:center;flex:none}
+.tick svg{display:none;width:13px;height:13px;stroke-width:3.5;color:#05222d}
+[aria-pressed=true] .tick{background:var(--cyan);border-color:var(--cyan)}[aria-pressed=true] .tick svg{display:block}
 main{grid-column:2;grid-row:2;display:flex;flex-direction:column;align-items:center;min-height:0}
-#orb{flex:1 1 0;min-height:200px;width:100%;position:relative;padding:0}
+#orb{flex:1 1 0;min-height:190px;width:100%;position:relative;padding:0;border-radius:24px}
 #orb canvas{position:absolute;inset:0;width:100%;height:100%}
-#now{font-size:24px;color:var(--glow);text-align:center;transition:color .4s}
-#hint{color:var(--dim);text-align:center;font-size:15px;min-height:22px}
-#said{width:min(100%,720px);text-align:center;height:116px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding-top:8px}
-#you{color:var(--dim)}#jarvis{font-size:20px;line-height:1.4;margin-top:4px}
-#log li{padding:7px 0;border-bottom:1px solid #0e2834;font-size:15px;overflow-wrap:anywhere}
-#log li time{color:var(--dim);font-size:13px;float:right;margin-left:8px}
-#log .me{color:var(--dim)}
-footer{grid-column:2;grid-row:3;display:grid;gap:10px;justify-items:center}
-form{display:flex;width:min(100%,760px);border:1px solid var(--cyan);background:#061a24}
-#text{flex:1;background:none;border:0;padding:0 18px;height:52px;font-size:18px;outline-offset:-2px}
+#now{font-size:23px;font-weight:600;text-align:center;margin-top:8px}
+#hint{color:var(--dim);text-align:center;min-height:21px}
+#chat{width:min(100%,760px);max-height:176px;flex:none;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#ffffff30 transparent;display:flex;flex-direction:column;gap:10px;margin-top:12px}
+#chat p{padding:10px 17px;border-radius:19px;font-size:16px;max-width:88%;overflow-wrap:anywhere;white-space:pre-wrap;flex:none}
+#chat .you{align-self:end;background:var(--blue);color:#fff;border-bottom-right-radius:6px}
+#chat .jarvis{align-self:start;background:#1b1e20;border:1px solid var(--line);border-bottom-left-radius:6px}
+#log li{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}#log li:last-child{border:0}
+#log time{color:var(--dim);font-size:12px;float:right;margin-left:8px}
+#log .you{color:var(--dim)}
+#log .none{display:grid;justify-items:center;gap:8px;color:var(--dim);padding:14px 0}#log .none svg{width:24px;height:24px;stroke-width:1.6}
+footer{grid-column:2;grid-row:3;display:grid;gap:12px;justify-items:center}
+form{display:flex;align-items:center;gap:8px;width:min(100%,760px);border:1px solid #ffffff24;border-radius:99px;background:#1b1f21e6;padding:7px}
+form:focus-within{border-color:var(--cyan)}
+#text{flex:1;background:none;border:0;outline:0;padding:0 16px;height:44px;font-size:16px}
 #text::placeholder{color:var(--dim)}
-form button{padding:0 24px;background:var(--cyan);color:#03202a;font-weight:600}
-form button:hover{background:#8beaf6}
-#quick{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+form button{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:#33393c;flex:none}
+form button:not(:disabled):hover{background:#454d51}form button:disabled{opacity:.5}
+form #send{background:var(--cyan);color:#05222d}form #send:hover{background:#8bdafc}
+#quick{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;font-size:14px}
+#quick button{padding:0 14px}
 @media(max-width:980px){body{height:auto;min-height:100%;display:flex;flex-direction:column;padding:16px}
-  header{grid-template-columns:1fr auto;gap:12px}#tools{grid-column:1/-1;justify-self:start}#clock,#date{text-align:right}
-  main{order:1}footer{order:2}aside{order:3;overflow:visible}#orb{flex:none;height:46vh}form,#said{width:100%}}
-@media(max-height:760px) and (min-width:981px){#said{height:96px}#jarvis{font-size:17px}aside{gap:16px}.row{padding:2px 0}}
+  header{grid-template-columns:1fr auto;gap:12px}#brand{flex-wrap:wrap}#tools{grid-column:1/-1;justify-self:start}#clock,#date{text-align:right}
+  main{order:1}footer{order:2}aside{order:3;overflow:visible}#orb{flex:none;height:44vh}form,#chat{width:100%}}
+@media(max-height:780px) and (min-width:981px){aside{gap:10px}aside section{padding:11px 18px}h2{margin-bottom:5px}.row{padding:3px 0}#system .row{padding:1px 0 3px}.bar{margin-bottom:5px}#chat{max-height:130px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
 <header>
-  <h1>Jarvis</h1>
+  <div id="brand"><h1>Jarvis</h1><span id="online" class="dot"></span></div>
   <div><div id="clock"></div><div id="date"></div></div>
-  <div id="tools"><button id="mute" type="button">Mute</button><button id="full" type="button">Full screen</button></div>
+  <div id="tools">
+    <button id="mute" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/></svg><span>Mute</span></button>
+    <button id="full" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><span>Full screen</span></button>
+  </div>
 </header>
 <aside aria-label="Laptop">
   <section><h2>This laptop</h2><div id="system"></div></section>
   <section><h2>Connections</h2><div id="links"></div></section>
-  <section><h2>What I know about you</h2><div id="know"></div></section>
+  <section><h2>About you</h2><div id="know"></div></section>
 </aside>
 <main>
   <button id="orb" type="button" aria-label="Talk to Jarvis"><canvas></canvas></button>
   <p id="now" role="status">Connecting</p>
   <p id="hint"></p>
-  <div id="said" aria-live="polite"><p id="you"></p><p id="jarvis"></p></div>
+  <div id="chat" aria-live="polite"></div>
 </main>
 <aside aria-label="Models and conversation">
   <section><h2>Model</h2><div id="models"></div></section>
   <section><h2>Earlier</h2><ul id="log"></ul></section>
 </aside>
 <footer>
-  <form id="ask"><input id="text" autocomplete="off" maxlength="2000" placeholder="Ask or tell Jarvis something" aria-label="Message to Jarvis"><button>Send</button></form>
+  <form id="ask"><input id="text" autocomplete="off" maxlength="2000" placeholder="Ask or tell Jarvis something" aria-label="Message to Jarvis">
+    <button id="mic" type="button" aria-label="Talk to Jarvis"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+    <button id="send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
   <div id="quick"></div>
 </footer>
+<template id="check"><span class="tick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></span></template>
+<template id="empty"><li class="none"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Nothing yet this session</li></template>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -94,7 +119,10 @@ const WORDS={idle:'Standing by',listening:'Listening',thinking:'Thinking',speaki
 let s={state:'offline',level:0,turns:[],models:[],system:{},links:[],know:{}},note='',noteUntil=0;
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 const put=(id,key,make)=>{const n=$(id),k=JSON.stringify(key);if(n.dataset.k!==k){n.dataset.k=k;n.replaceChildren(...make())}};
-const row=(a,b,warn)=>el('div',{className:'row'},el('b',{textContent:a}),el('span',{textContent:b,className:warn?'warn':''}));
+const row=(a,b,look='')=>el('div',{className:'row'},el('b',{textContent:a}),el('span',{textContent:b,className:look}));
+const copy=id=>$(id).content.firstElementChild.cloneNode(true);
+// Bold what the model marked as **bold**, and the name of the model in use.
+const rich=(text,name)=>(name&&!text.includes('**')?text.replace(name,'**$&**'):text).split(/\*\*(.+?)\*\*/).map((x,i)=>i%2?el('strong',{textContent:x}):x);
 
 async function act(body){
   try{
@@ -106,30 +134,32 @@ async function act(body){
 const say=text=>act({act:'say',text});
 
 function draw(){
-  const {state}=s,color=COLORS[state]||COLORS.idle;
-  document.documentElement.style.setProperty('--glow',color);
+  const {state}=s,using=s.models.find(m=>m.on)?.label||'';
+  $('online').textContent=state==='offline'?'Offline':'Online · '+using;
+  $('online').className='dot'+(state==='offline'?'':' ok');
   $('now').textContent=WORDS[state]||state;
   $('hint').textContent=Date.now()<noteUntil?note:
-    state==='idle'?'Say "Hey Jarvis" or click the sphere':
-    state==='speaking'?'Click the sphere to stop':
+    state==='idle'?'Say \u201cHey Jarvis\u201d or tap the orb':
+    state==='speaking'?'Tap the orb to stop':
     state==='error'?s.detail:state==='muted'?'The microphone is off. You can still type.':'';
   $('orb').disabled=!['idle','speaking'].includes(state);
   $('orb').setAttribute('aria-label',state==='speaking'?'Stop speaking':'Talk to Jarvis');
-  $('mute').textContent=s.muted?'Unmute':'Mute';
-  const t=s.turns,lastYou=t.findLast(x=>x.who==='you'),last=t.at(-1);
-  $('you').textContent=lastYou?.text||'';
-  $('jarvis').textContent=last?.who==='jarvis'?last.text:'';
-  put('system',s.system,()=>Object.entries(s.system).flatMap(([k,v])=>{
-    const high=k==='Battery'?v<=20:v>=90,i=el('i');i.style.width=v+'%';
-    return [row(k,v+'%',high),el('div',{className:'bar'+(high?' high':'')},i)]}));
-  put('links',s.links,()=>s.links.map(l=>row(l.name,l.ok?l.yes:l.no,!l.ok)));
-  put('know',s.know,()=>'notes' in s.know?[row('Name',s.know.name||'Not told yet',!s.know.name),row('Things to remember',s.know.notes),
-    row('About-me file',s.know.about?s.know.about.toLocaleString()+' characters':'Empty',!s.know.about)]:[]);
+  $('mic').disabled=state!=='idle';
+  $('mute').lastElementChild.textContent=s.muted?'Unmute':'Mute';
+  const t=s.turns,last=t.at(-1),shown=t.slice(last?.who==='jarvis'?-2:-1);
+  put('chat',shown,()=>shown.map(x=>el('p',{className:x.who},...(x.who==='you'?[x.text]:rich(x.text,using)))));
+  put('system',s.system,()=>[...Object.entries(s.system).flatMap(([k,v])=>{
+    const battery=k==='Battery',high=battery?v<=20:v>=90,i=el('i');i.style.width=v+'%';
+    return [row(k,v+'%',high?'warn':''),el('div',{className:'bar'+(high?' high':battery?' good':'')},i)]}),
+    ...(s.system.Memory>=90?[el('p',{className:'note',textContent:'Memory is high. Close apps for faster local answers.'})]:[])]);
+  put('links',s.links,()=>s.links.map(l=>row(l.name,l.ok?l.yes:l.no,'dot'+(l.ok?' ok':l.no==='Not set up'?'':' alert'))));
+  put('know',s.know,()=>'notes' in s.know?[row('Name',s.know.name||'Not told yet'),row('Things to remember',s.know.notes),
+    row('About-me file',s.know.about?s.know.about.toLocaleString()+' characters':'Empty')]:[]);
   put('models',s.models,()=>s.models.map(m=>{
-    const b=el('button',{type:'button',disabled:!m.ready,onclick:()=>act({act:'model',key:m.key})},m.label,el('small',{textContent:m.ready?m.about:'Needs a key in cloud-keys.env'}));
+    const b=el('button',{type:'button',disabled:!m.ready,onclick:()=>act({act:'model',key:m.key})},el('span',{},m.label,el('small',{textContent:m.ready?m.about:'Needs a key in cloud-keys.env'})),copy('check'));
     b.setAttribute('aria-pressed',m.on);return b}));
-  const old=t.slice(0,last?.who==='jarvis'?-2:-1).slice(-8).reverse();
-  put('log',old,()=>old.length?old.map(x=>el('li',{className:x.who==='you'?'me':''},el('time',{textContent:x.at}),x.text)):[el('li',{className:'me',textContent:'Nothing yet this session.'})]);
+  const old=t.slice(0,-shown.length||undefined).slice(-8).reverse();
+  put('log',old,()=>old.length?old.map(x=>el('li',{className:x.who},el('time',{textContent:x.at}),x.text)):[copy('empty')]);
   const q=['What\'s on my screen?','Summarize my clipboard','Open Chrome'];
   if(s.know.gmail)q.unshift('Check my email');
   if(s.know.voice===false)q.unshift('Learn my voice');
@@ -142,13 +172,14 @@ async function poll(){
 }
 function tick(){
   const d=new Date();
-  $('clock').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+  $('clock').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}).replace(/\s*[AP]M$/i,'');
   $('date').textContent=d.toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'});
 }
 $('orb').onclick=()=>act({act:s.state==='speaking'?'stop':'talk'});
+$('mic').onclick=()=>act({act:'talk'});
 $('mute').onclick=()=>act({act:'mute'});
 $('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
-document.onfullscreenchange=()=>$('full').textContent=document.fullscreenElement?'Exit full screen':'Full screen';
+document.onfullscreenchange=()=>$('full').lastElementChild.textContent=document.fullscreenElement?'Exit full screen':'Full screen';
 $('ask').onsubmit=e=>{e.preventDefault();const v=$('text').value.trim();if(v){say(v);$('text').value=''}};
 
 // The sphere: a globe of points that swells with the real sound level, inside a seconds dial.
@@ -169,7 +200,7 @@ function frame(now){
   const halo=g.createRadialGradient(cx,cy,0,cx,cy,R);halo.addColorStop(0,ink(.34+level*.3));halo.addColorStop(.7,ink(.05));halo.addColorStop(1,ink(0));
   g.fillStyle=halo;g.beginPath();g.arc(cx,cy,R,0,7);g.fill();
   const sec=new Date().getSeconds();
-  for(let i=0;i<60;i++){const a=i/60*Math.PI*2-Math.PI/2,l=i%5?.035:.065;g.strokeStyle=ink(i<=sec?.95:.22);g.lineWidth=i%5?1.5:2.5;
+  for(let i=0;i<60;i++){const a=i/60*Math.PI*2-Math.PI/2,l=i%5?.035:.065;g.strokeStyle=ink(i%5&&i!==sec?.3:.95);g.lineWidth=i%5?1.5:2.5;
     g.beginPath();g.moveTo(cx+Math.cos(a)*R*(1-l),cy+Math.sin(a)*R*(1-l));g.lineTo(cx+Math.cos(a)*R,cy+Math.sin(a)*R);g.stroke()}
   g.lineWidth=1;g.strokeStyle=ink(.35);
   for(const k of [0,1,2]){const a=spin*(k%2?-.6:.5)+k*2.1;g.beginPath();g.arc(cx,cy,R*(.87-k*.025),a,a+1.3+k*.5);g.stroke()}

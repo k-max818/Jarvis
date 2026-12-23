@@ -21,11 +21,11 @@ It takes about 20 seconds to start. A tray icon appears:
 | Purple | Speaking |
 | Red | Error (hover for the message) |
 
-The **Jarvis display** opens too: a full-screen page with a sphere that moves with
+The **Jarvis display** opens too: a full-screen page with an orb that moves with
 the sound of your voice and Jarvis's, the conversation, the four models, and the
-state of the laptop. Click the sphere to talk without saying "Hey Jarvis", or
+state of the laptop. Click the orb to talk without saying "Hey Jarvis", or
 to stop Jarvis talking. You can also type, even while muted. Close it any time;
-the tray icon's **Open display** brings it back. It is served on
+"Hey Jarvis" or the tray icon's **Open display** brings it to the front again. It is served on
 `127.0.0.1:8010`, so only this laptop can open it.
 
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.

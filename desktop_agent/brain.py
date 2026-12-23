@@ -45,6 +45,13 @@ SUMMARY_PROMPT = (
     "three short spoken sentences: the main point first, no lists or markdown."
 )
 
+# Questions about the user. Models that may not see personal data never get these.
+ABOUT_USER = re.compile(
+    r"\b(who (am i|i am)|about me|know me|remember me|my|mine|myself|(am|do|did|have|should|was) i|"
+    r"i (am|was|have|like|love|live|work|study|go))\b|\bi'(m|ve)\b",
+    re.I,
+)
+
 # shortcut: keyword routing, not model-based intent; upgrade when a bigger model can pick tools.
 SCREEN_QUESTION = re.compile(
     r"\b(screen|display|monitor|this (page|error|message|window|code|email|document|chart|"
@@ -114,6 +121,10 @@ def wants_screen(text: str) -> bool:
     return bool(SCREEN_QUESTION.search(text))
 
 
+def clock() -> str:
+    return time.strftime("\n\nIt is now %A, %B %d, %Y, %I:%M %p on the user's laptop.")
+
+
 def is_private(text: str) -> bool:
     """True for requests whose answers hold screen, email, file or memory content."""
     return bool(text.startswith("(about my screen)") or wants_screen(text) or parse_request(text)
@@ -176,7 +187,7 @@ class Brain:
         prompt = PERSONA.format(address=self.memory.address)
         if known := self.memory.context():
             prompt += "\n\nWhat you know about the user:\n" + known
-        return prompt
+        return prompt + clock()  # last, so Ollama can reuse its work on the part above
 
     def shareable_history(self, model: models.Model, given: list[dict] | None) -> list[dict]:
         """Earlier turns a cloud model may see: never screen, email, file or memory turns.
@@ -196,7 +207,8 @@ class Brain:
         private = True  # also drops an answer whose question was cut off
         for m in self._history(given):
             if m["role"] == "user":
-                private = is_private(m["content"])
+                private = is_private(m["content"]) or (
+                    not model.personal and bool(ABOUT_USER.search(m["content"])))
             if not private and m["content"].strip():
                 out.append({"role": m["role"], "content": m["content"]})
         return out
@@ -208,8 +220,11 @@ class Brain:
             self.last_model = model.key
             return self.chat_local(text, history)
         earlier = self.shareable_history(model, history)
+        if not model.personal and ABOUT_USER.search(text):
+            self.last_model = model.key
+            return self.chat_local(text, history)
         try:
-            reply = models.ask(model, self.system_prompt() if model.personal else PERSONA,
+            reply = models.ask(model, self.system_prompt() if model.personal else PERSONA + clock(),
                                [*earlier, {"role": "user", "content": text}])
         except models.ModelError as e:
             self.last_model = models.LOCAL.key

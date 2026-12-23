@@ -37,14 +37,14 @@ class Model:
 
 
 MODELS = [
-    Model("local", "Local Qwen3-VL", "", "", True, "Downloaded in Ollama, private, free",
+    Model("local", "Local Qwen3-VL", "", "", True, "On this laptop · private · free",
           ("local", "ollama", "olamo", "olama", "qwen", "offline", "laptop")),
-    Model("claude", "Claude Opus 5.6", "claude-opus-5-6", "ANTHROPIC_API_KEY", True, "Smartest, paid per use",
+    Model("claude", "Claude Opus 5.6", "claude-opus-5-6", "ANTHROPIC_API_KEY", True, "Smartest · paid per use",
           ("claude", "cloud", "claude opus", "opus", "opus 5.6", "claude opus 5.6", "anthropic")),
     # NVIDIA's free trial terms forbid sending personal data and let NVIDIA train on what is sent.
-    Model("nvidia", "Nemotron Super", "nvidia/nemotron-3.5-super-vl-120b-a12b", "NVIDIA_API_KEY", False, "NVIDIA free trial, no private data",
+    Model("nvidia", "Nemotron Super", "nvidia/nemotron-3.5-super-vl-120b-a12b", "NVIDIA_API_KEY", False, "NVIDIA free trial · no private data",
           ("nvidia", "nemotron", "nemotron super", "nvidia super", "super")),
-    Model("lightning", "Nemotron Lightning", "nvidia/nemotron-3.5-lightning-30b-a3b", "NVIDIA_API_KEY", False, "NVIDIA free trial, built for speed",
+    Model("lightning", "Nemotron Lightning", "nvidia/nemotron-3.5-lightning-30b-a3b", "NVIDIA_API_KEY", False, "NVIDIA free trial · fastest",
           ("lightning", "nemotron lightning", "nvidia lightning", "fast")),
 ]
 LOCAL = MODELS[0]
@@ -100,6 +100,9 @@ def parse(text: str) -> tuple[str, Model | None] | None:
         return ("next", None)
     if (m := _SWITCH.match(t) or _USE.match(t)) and (model := named(m.group(1))):
         return ("switch", model)
+    # Speech-to-text mangles the start ("So I switch to an Emotron Lightning"), so look at the end too.
+    if (m := re.search(r"\bswitch to (?:an? |the )?(.+)$", t)) and (model := named(m.group(1))):
+        return ("switch", model)
     if t in _BY_NAME and t not in _ORDINARY:  # just "Lightning", after hearing the list
         return ("switch", _BY_NAME[t])
     return None
@@ -122,8 +125,8 @@ def run(cmd: tuple[str, Model | None]) -> str:
         i = MODELS.index(now)
         following = next((m for m in MODELS[i + 1:] + MODELS[:i] if ready(m)), None)
         return switch(following) if following else "Only the local model is set up. Add keys to cloud-keys.env for the others."
-    every = ", ".join(m.label + (" (in use)" if m is now else "" if ready(m) else " (needs a key)") for m in MODELS)
-    return f"I have {len(MODELS)} models: {every}."
+    *some, last = [m.label + ("" if ready(m) else " (needs a key)") for m in MODELS if m is not now]
+    return f"I'm on {now.label} right now. I can also switch to {', '.join(some)} or {last}."
 
 
 def ask(m: Model, system: str, messages: list[dict]) -> str:

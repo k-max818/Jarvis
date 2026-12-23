@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -67,6 +68,17 @@ def for_speech(text: str) -> str:
     return re.sub(r"[*_#`>|]", "", text).strip()
 
 
+def sentences(text: str) -> list[str]:
+    """Split a reply for speaking; very short sentences join the next so the voice stays natural."""
+    out: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])|\n+", text):
+        if out and len(out[-1]) < 20:
+            out[-1] += " " + s
+        elif s.strip():
+            out.append(s)
+    return out
+
+
 class JarvisDesktop(Brain):
     """Brain plus the voice loop: wake word, microphone, speaker and tray."""
 
@@ -97,7 +109,9 @@ class JarvisDesktop(Brain):
         self.state, self.detail = "thinking", "starting"
         self.turns: deque = deque(maxlen=20)  # what was said this session, for the display
         self.typed: queue.Queue[str] = queue.Queue()  # requests typed in the display
+        self.hush = threading.Event()  # drop the rest of what is being said
         self.talk_now = threading.Event()  # the display's sphere: listen without the wake word
+        self.on_wake = lambda: None  # brings the display forward
         self.last_window = 0  # the last window in front that was not the display
         self._mic = (0.0, 0.0)  # (when, loudness 0-1)
         self._voice: tuple[float, np.ndarray] | None = None  # (start, loudness per 50 ms) while speaking
@@ -111,6 +125,7 @@ class JarvisDesktop(Brain):
 
     def set_muted(self, muted: bool) -> None:
         (self.muted.set if muted else self.muted.clear)()
+        self.hush.set()
         sd.stop()  # also cuts Jarvis off mid-sentence
         self.set_state("muted" if muted else "idle")
 
@@ -131,6 +146,7 @@ class JarvisDesktop(Brain):
 
     def stop_speaking(self) -> None:
         if self.state == "speaking":
+            self.hush.set()
             sd.stop()
 
     def note_window(self) -> None:
@@ -139,19 +155,22 @@ class JarvisDesktop(Brain):
             self.last_window = hwnd
 
     def capture_screen(self) -> str:
-        """Screenshot, with the display moved out of the way if it is in front."""
+        """Screenshot with the display out of the way, even if it only shows behind other windows."""
         import ctypes
 
-        hwnd = window_control.foreground_window()
-        covered = bool(hwnd) and window_control.window_title(hwnd).startswith(hud.TITLE)
-        if covered:
-            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 6)  # minimize
+        user32 = ctypes.windll.user32
+        front = window_control.foreground_window()
+        hwnd = user32.FindWindowW(None, hud.TITLE)
+        shown = bool(hwnd) and not user32.IsIconic(ctypes.c_void_p(hwnd))
+        if shown:
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 6)  # minimize
             time.sleep(0.5)  # wait for the animation
         try:
             return capture_screen_jpeg_b64(self.screen_width)
         finally:
-            if covered:
-                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # restore
+            if shown:
+                # 9 restores and brings forward; 4 restores without taking focus from the user.
+                user32.ShowWindow(ctypes.c_void_p(hwnd), 9 if hwnd == front else 4)
 
     # -- server calls ------------------------------------------------------
     def transcribe(self, wav: bytes) -> str:
@@ -186,15 +205,30 @@ class JarvisDesktop(Brain):
             raise result["error"]
         return result["reply"]
 
-    def speak(self, text: str) -> None:
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         for _ in range(2):  # Smart App Control can block a voice file once, then allow it
-            r = self.http.post(
-                "/v1/speech/synthesize", json={"text": for_speech(text), "voice_id": self.voice}
-            )
+            r = self.http.post("/v1/speech/synthesize", json={"text": text, "voice_id": self.voice})
             if r.status_code < 500:
                 break
         r.raise_for_status()
-        data, sr = sf.read(io.BytesIO(r.content), dtype="float32")
+        return sf.read(io.BytesIO(r.content), dtype="float32")
+
+    def speak(self, text: str) -> None:
+        """Say it sentence by sentence, making the next one while the current one plays."""
+        self.hush.clear()
+        maker = ThreadPoolExecutor(1)
+        clips = [maker.submit(self.synthesize, s) for s in sentences(for_speech(text))]
+        try:
+            for clip in clips:
+                if self.hush.is_set():
+                    return
+                data, sr = clip.result()
+                if not self.hush.is_set():
+                    self.play(data, sr)
+        finally:
+            maker.shutdown(wait=False, cancel_futures=True)
+
+    def play(self, data: np.ndarray, sr: int) -> None:
         step = max(1, sr // 20)
         mono = data if data.ndim == 1 else data.mean(axis=1)
         loud = np.array([np.sqrt(np.mean(mono[i : i + step] ** 2)) for i in range(0, len(mono), step)])
@@ -260,6 +294,7 @@ class JarvisDesktop(Brain):
                     self.wake_audio = np.concatenate(recent).astype(np.float32) / 32768
                     # Before the chime or anything else can take focus: this is the window to control.
                     self.target_window = self.last_window
+                    threading.Thread(target=self.on_wake, daemon=True).start()
                     return True
         return False
 
@@ -402,6 +437,7 @@ def run_with_tray(agent: JarvisDesktop, display: hud.Hud | None) -> None:
 
     def quit_(icon_, _item) -> None:
         agent.stopping.set()
+        agent.hush.set()
         sd.stop()
         icon_.stop()
 
@@ -490,7 +526,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="qwen3-vl:4b-instruct")
-    ap.add_argument("--voice", default="bm_george", help="Kokoro voice ID")
+    ap.add_argument("--voice", default="bm_daniel", help="Kokoro voice ID")
     ap.add_argument(
         "--threshold", type=float, default=0.5, help="wake sensitivity, 0-1; higher = fewer false wakes"
     )
@@ -519,6 +555,7 @@ def main() -> None:
     )
     display: hud.Hud | None = hud.Hud(agent)
     if display.start():
+        agent.on_wake = display.open
         display.open()
     else:
         display = None

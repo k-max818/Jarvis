@@ -178,7 +178,13 @@ class Hud:
         """Open as its own app window in Edge, or in the default browser without Edge."""
         # A window left from before a restart reconnects by itself, so reuse it.
         if hwnd := ctypes.windll.user32.FindWindowW(None, TITLE):
-            return window_control.bring_to_front(hwnd)
+            if ctypes.windll.user32.IsIconic(ctypes.c_void_p(hwnd)):
+                ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # restore
+            try:
+                window_control.bring_to_front(hwnd)
+            except LookupError as e:  # Windows can refuse; Jarvis still listens
+                print(f"  {e}", flush=True)
+            return
         url = f"http://127.0.0.1:{self.port}/"
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / r"Microsoft\Edge\Application\msedge.exe"
         if edge.is_file():
