@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import io
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from scipy.signal import resample_poly
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
 import actions  # noqa: E402
 import memory  # noqa: E402
+import chat_models as models  # noqa: E402
 import voiceprint  # noqa: E402
 import window_control  # noqa: E402
 from brain import Brain  # noqa: E402
@@ -103,6 +105,57 @@ def check_actions() -> None:
     assert all(actions.inside_user_folders(r) for r in actions.user_roots())
     assert not actions.inside_user_folders(actions.Path("C:/Windows/System32/cmd.exe"))
     print("PASS  laptop actions (parsing, app matching, safety)")
+
+
+def check_models(agent: JarvisDesktop) -> None:
+    """Switching, keys, what cloud models may see, and the local fallback. Calls no cloud model."""
+    p = lambda t: (c := models.parse(t)) and (c[0], c[1] and c[1].key)  # noqa: E731
+    for text, want in {
+        "Switch to Claude.": "claude", "Hey Jarvis, switch to cloud": "claude", "use opus": "claude",
+        "Change the model to Nvidia": "nvidia", "switch to Lightning": "lightning",
+        "Switch back to the local model": "local", "switch to Olamo": "local",
+    }.items():
+        assert p(text) == ("switch", want), (text, p(text))
+    for text in ["next model", "Switch models.", "change the model"]:
+        assert p(text) == ("next", None), text
+    assert p("What model are you using?") == p("which models do you have") == ("which", None)
+    for text in ["switch to Chrome", "Use the calculator", "What is a language model?", "open Claude", "go to google"]:
+        assert p(text) is None, text
+
+    keys, ask, look_local = models.KEYS_FILE, models.ask, agent.chat_local
+    sent: list = []
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            models.KEYS_FILE = Path(d) / "keys.env"
+            models.KEYS_FILE.write_text("# note\nANTHROPIC_API_KEY=\nNVIDIA_API_KEY = 'nv-test'\n", encoding="utf-8-sig")
+            assert models.api_key("NVIDIA_API_KEY") == "nv-test"
+            assert "needs a key" in agent.respond("switch to claude") and models.current() is models.LOCAL
+            models.KEYS_FILE.write_text("ANTHROPIC_API_KEY=a\nNVIDIA_API_KEY=n\n", encoding="utf-8")
+            assert agent.respond("next model") == "Switched to Claude Opus 5.6."
+
+            models.ask = lambda m, system, msgs: sent.append((m.key, system, msgs)) or "cloud reply"
+            agent.chat_local = lambda text, history=None: "local reply"
+            agent.system_prompt = lambda: "NOTES"
+            phone = [{"role": "user", "content": "tell me a joke"}, {"role": "assistant", "content": "joke"},
+                     {"role": "user", "content": "check my email"}, {"role": "assistant", "content": "SECRET"}]
+            assert agent.chat("hi", phone) == "cloud reply"
+            assert sent[-1] == ("claude", "NOTES", phone[:2] + [{"role": "user", "content": "hi"}]), sent[-1]
+            agent.respond("switch to nvidia")
+            agent.chat("hi", phone)
+            assert "NOTES" not in sent[-1][1] and len(sent[-1][2]) == 1, sent[-1]  # nothing from before the switch
+            agent.chat("more", phone + [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}])
+            assert [m["content"] for m in sent[-1][2]] == ["hi", "yo", "more"], sent[-1]
+
+            def broken(*_):
+                raise models.ModelError("its key was rejected")
+
+            models.ask = broken
+            assert agent.chat("hi", []).endswith("this is the local model. local reply")
+            agent.respond("switch to local")
+    finally:
+        models.KEYS_FILE, models.ask, agent.chat_local = keys, ask, look_local
+        agent.__dict__.pop("system_prompt", None)
+    print("PASS  model switching (commands, keys, privacy, fallback)")
 
 
 def check_window_control(agent: JarvisDesktop) -> None:
@@ -334,6 +387,8 @@ def main() -> int:
     for q in ["What is the capital of France?", "Tell me a joke", "What is two plus two?"]:
         assert not wants_screen(q), q
     check_actions()
+    # Test on the local model without touching the user's own choice.
+    models.CHOICE_FILE = Path(tempfile.mkdtemp()) / "jarvis-model.txt"
     agent = JarvisDesktop(
         "http://127.0.0.1:8000", KEY_FILE.read_text().strip(), "qwen3-vl:4b-instruct", "bm_george", 0.5
     )
@@ -362,6 +417,7 @@ def main() -> int:
     ok &= bool(reply.strip())
     agent.history = []
     check_email_and_calls(agent)
+    check_models(agent)
     check_window_control(agent)
     ok &= check_voice(agent, say)
     ok &= check_memory(agent)

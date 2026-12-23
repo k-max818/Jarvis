@@ -3,7 +3,7 @@
 Used by Jarvis Desktop (voice, on the laptop) and by the Jarvis server's
 /v1/jarvis/chat route (the phone app), so both behave the same and share
 memory. Requests are answered in this order: a pending yes/no, email/calls,
-memory command, laptop action, window control, screen question, plain chat.
+model switch, memory command, laptop action, window control, screen question, plain chat.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import httpx
 import actions
 import email_reader
 import memory as mem
+import chat_models as models
 import phone
 import voiceprint
 import window_control
@@ -113,6 +114,12 @@ def wants_screen(text: str) -> bool:
     return bool(SCREEN_QUESTION.search(text))
 
 
+def is_private(text: str) -> bool:
+    """True for requests whose answers hold screen, email, file or memory content."""
+    return bool(text.startswith("(about my screen)") or wants_screen(text) or parse_request(text)
+                or mem.parse(text) or actions.parse(text) or window_control.parse(text))
+
+
 def capture_screen_jpeg_b64(width: int = SCREEN_WIDTH) -> str:
     """Primary monitor, scaled down, JPEG, base64. Kept in memory only."""
     from PIL import Image, ImageGrab
@@ -147,6 +154,8 @@ class Brain:
         self.memory = mem.Memory()
         self.last_turn = 0.0
         self.pending: dict | None = None  # a call or risky click, waiting for "yes"
+        self.last_model = ""  # the model that answered the previous chat turn
+        self.shared_from = 0  # phone messages before this one are not sent to NVIDIA
         self.target_window = 0  # the window to control; Jarvis Desktop sets it on "Hey Jarvis"
 
     def _history(self, given: list[dict] | None) -> list[dict]:
@@ -169,7 +178,47 @@ class Brain:
             prompt += "\n\nWhat you know about the user:\n" + known
         return prompt
 
+    def shareable_history(self, model: models.Model, given: list[dict] | None) -> list[dict]:
+        """Earlier turns a cloud model may see: never screen, email, file or memory turns.
+
+        A model that may not see personal data also gets nothing from before it was
+        switched on, because earlier answers can quote the user's notes.
+        """
+        if not model.personal:
+            if self.last_model != model.key:
+                self.history = []
+                self.shared_from = len(given or [])
+            if given is not None:
+                if len(given) < self.shared_from:  # a new conversation on the phone
+                    self.shared_from = 0
+                given = given[self.shared_from :]
+        out: list[dict] = []
+        private = True  # also drops an answer whose question was cut off
+        for m in self._history(given):
+            if m["role"] == "user":
+                private = is_private(m["content"])
+            if not private and m["content"].strip():
+                out.append({"role": m["role"], "content": m["content"]})
+        return out
+
     def chat(self, text: str, history: list[dict] | None = None) -> str:
+        """Answer with the chosen model; if a cloud model fails, say so and answer locally."""
+        model = models.current()
+        if model is models.LOCAL:
+            self.last_model = model.key
+            return self.chat_local(text, history)
+        earlier = self.shareable_history(model, history)
+        try:
+            reply = models.ask(model, self.system_prompt() if model.personal else PERSONA,
+                               [*earlier, {"role": "user", "content": text}])
+        except models.ModelError as e:
+            self.last_model = models.LOCAL.key
+            return f"{model.label} didn't answer because {e}, so this is the local model. " + self.chat_local(text, history)
+        self.last_model = model.key
+        self._keep(history, text, reply)
+        return reply
+
+    def chat_local(self, text: str, history: list[dict] | None = None) -> str:
         r = self.http.post(
             "/v1/chat/completions",
             json={
@@ -314,7 +363,7 @@ class Brain:
         return "Say \"Hey Jarvis, forget my voice\" on the laptop, where I listen for it."
 
     def respond(self, text: str, history: list[dict] | None = None) -> str:
-        """Pending yes/no, email/calls, memory, laptop action, window control, screen question, chat."""
+        """Pending yes/no, email/calls, model switch, memory, laptop action, window control, screen question, chat."""
         if self.pending and (reply := self.confirm(text)) is not None:
             return reply
         if req := parse_request(text):
@@ -331,6 +380,8 @@ class Brain:
                 return f"I'm afraid that didn't work, {self.memory.address}: {e}"
         if voice_cmd := voiceprint.parse_command(text):
             return self.learn_voice() if voice_cmd == "learn" else self.forget_voice()
+        if model_cmd := models.parse(text):
+            return models.run(model_cmd)
         if cmd := mem.parse(text):
             kind, arg = cmd
             if kind == "onboard":

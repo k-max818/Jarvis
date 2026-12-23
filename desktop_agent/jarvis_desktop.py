@@ -30,6 +30,7 @@ import soundfile as sf
 
 import actions
 import memory as mem
+import chat_models as models
 import voiceprint
 import window_control
 from brain import (  # noqa: F401  (re-exported for selftest)
@@ -317,6 +318,15 @@ def run_with_tray(agent: JarvisDesktop) -> None:
         sd.stop()
         icon_.stop()
 
+    def model_item(m: models.Model):
+        return pystray.MenuItem(
+            m.label[0].upper() + m.label[1:],
+            lambda _i, _m: print(f"[model] {models.switch(m)}", flush=True),
+            checked=lambda _m: models.current() is m,
+            radio=True,
+            enabled=lambda _m: models.ready(m),  # gray until its key is in cloud-keys.env
+        )
+
     icon = pystray.Icon(
         "jarvis",
         icon_image("idle"),
@@ -327,6 +337,7 @@ def run_with_tray(agent: JarvisDesktop) -> None:
                 lambda _i, _m: agent.set_muted(not agent.muted.is_set()),
                 checked=lambda _m: agent.muted.is_set(),
             ),
+            pystray.MenuItem("Model", pystray.Menu(*[model_item(m) for m in models.MODELS])),
             pystray.MenuItem("Quit", quit_),
         ),
     )

@@ -166,6 +166,35 @@ and the screen. It got 20 of 20 on test questions where the older `qwen3.5:2b`
 got 16, at about 3 times the wait. To use another model, pass `-Model` to both
 `jarvis-phone-server.ps1` and `jarvis-desktop.ps1`.
 
+## Switch models
+
+| Say or type | Model | Cost | Sees your notes about you |
+|---|---|---|---|
+| "switch to local" | `qwen3-vl:4b-instruct` in Ollama | Free, offline | Yes, on this PC |
+| "switch to Claude" | Claude Opus 5.6 | Paid per use | Yes |
+| "switch to Nvidia" | Nemotron 3.5 Super | Free trial, limited | No |
+| "switch to Lightning" | Nemotron 3.5 Lightning, faster | Free trial, limited | No |
+
+"Next model" steps through the ones that have a key, and "what model are you
+using?" tells you. The tray icon's **Model** menu does the same. The choice is
+saved and shared by the laptop and the phone.
+
+Keys go in `%USERPROFILE%\.openjarvis\cloud-keys.env`, outside this repository:
+
+```
+ANTHROPIC_API_KEY=
+NVIDIA_API_KEY=
+```
+
+Claude also needs its library: add `--extra inference-cloud` to the `uv sync` command.
+
+Only plain chat uses the chosen model. Screen questions, email and file
+summaries always stay on the local model, and those turns are left out of what
+cloud models see. NVIDIA's trial terms forbid personal data and let NVIDIA use
+what you send to improve its models, so Jarvis withholds your notes and
+anything said before you switched; don't say private things to it. If a cloud
+model fails, Jarvis says why and the local model answers.
+
 ## Tune
 
 - Wakes too easily: `-Threshold 0.7`. Misses you: `-Threshold 0.35`.
@@ -181,7 +210,8 @@ got 16, at about 3 times the wait. To use another model, pass `-Model` to both
 Until it hears "Hey Jarvis", audio stays inside the wake word detector
 (openWakeWord) on this PC and is not recorded or sent anywhere. After the
 wake word, your question is recorded until you stop talking and sent to the
-local Jarvis server. Screenshots are only taken for screen questions and only
+local Jarvis server. If you switched to a cloud model, the text of your chat goes to
+Anthropic or NVIDIA (see "Switch models"). Screenshots are only taken for screen questions and only
 go to the local Ollama. The voiceprint is 256 numbers describing your voice, not
 a recording; it never leaves this laptop and is never put in the repository.
 
