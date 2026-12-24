@@ -64,6 +64,27 @@ def test_post_speech_uses_normal_silence_window(monkeypatch) -> None:
     assert stream.reads == 3
 
 
+def test_carries_on_from_an_open_stream_and_ignores_the_chime(monkeypatch) -> None:
+    chime = struct.pack("1024h", *([1000] * 1024))
+    silence = bytes(1024 * 2)
+    stream = _FakeStream([chime, silence, silence, chime, silence])
+    stream.close = Mock()
+    _install_audio(monkeypatch, None)  # opening another stream would fail
+
+    wav = record_until_silence(
+        sample_rate=1024,
+        silence_seconds=1,
+        startup_silence_seconds=5,
+        max_seconds=30,
+        stream=stream,
+        ignore_seconds=1,
+    )
+
+    assert stream.reads == 5  # the chime alone did not end the recording
+    assert chime in wav  # but words said over it are kept
+    stream.close.assert_called_once()
+
+
 def _install_playback(monkeypatch, read):
     device = SimpleNamespace(play=Mock(), wait=Mock(), stop=Mock())
     monkeypatch.setitem(sys.modules, "sounddevice", device)

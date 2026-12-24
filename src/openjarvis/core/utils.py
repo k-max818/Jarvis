@@ -184,9 +184,34 @@ def terminate_process(pid: int | None, *, grace_seconds: float = 3.0) -> None:
             pass
 
 
+def run_at_full_speed() -> None:
+    """Stop Windows from slowing this process down while it has no visible window.
+
+    Speech runs about 2.5x slower when Windows applies its background throttling.
+    """
+    if platform.system() != "Windows":
+        return
+    import ctypes
+
+    class _PowerThrottling(ctypes.Structure):
+        _fields_ = [
+            ("version", ctypes.c_uint32),
+            ("control_mask", ctypes.c_uint32),
+            ("state_mask", ctypes.c_uint32),
+        ]
+
+    setting = _PowerThrottling(1, 1, 0)  # execution speed: controlled by us, off
+    kernel32 = ctypes.WinDLL("kernel32")
+    # -1 is this process, 4 is ProcessPowerThrottling. Failure only means slower.
+    kernel32.SetProcessInformation(
+        ctypes.c_void_p(-1), 4, ctypes.byref(setting), ctypes.sizeof(setting)
+    )
+
+
 __all__ = [
     "get_python_executable",
     "open_browser",
     "process_alive",
+    "run_at_full_speed",
     "terminate_process",
 ]

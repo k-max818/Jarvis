@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import wave
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 _SAMPLE_RATE = 16000
@@ -35,11 +36,15 @@ def record_until_silence(
     startup_silence_seconds: float = _STARTUP_SILENCE_SECONDS,
     max_seconds: float = _MAX_RECORD_SECONDS,
     on_level: Callable[[float], None] | None = None,
+    stream=None,
+    ignore_seconds: float = 0,
 ) -> bytes:
     """Record from the default microphone until silence is detected.
 
     Returns raw WAV bytes (16-bit mono). ``on_level`` gets the loudness of each
-    chunk while recording, for a level meter.
+    chunk while recording, for a level meter. ``stream`` is an already started
+    16-bit mono input stream to carry on from (closed afterwards). Sound in the
+    first ``ignore_seconds`` is recorded but does not count as speech.
     Raises RuntimeError if sounddevice is not installed.
     """
     try:
@@ -54,16 +59,21 @@ def record_until_silence(
     silence_chunks = int(silence_seconds * chunks_per_second)
     startup_silence_chunks = max(1, int(startup_silence_seconds * chunks_per_second))
     max_chunks = int(max_seconds * chunks_per_second)
+    ignore_chunks = int(ignore_seconds * chunks_per_second)
 
     frames: list[bytes] = []
     silence_count = 0
     has_speech = False
 
-    with sd.RawInputStream(
-        samplerate=sample_rate,
-        channels=_CHANNELS,
-        dtype="int16",
-        blocksize=_CHUNK,
+    with (
+        closing(stream)
+        if stream is not None
+        else sd.RawInputStream(
+            samplerate=sample_rate,
+            channels=_CHANNELS,
+            dtype="int16",
+            blocksize=_CHUNK,
+        )
     ) as stream:
         for _ in range(max_chunks):
             raw, _ = stream.read(_CHUNK)
@@ -73,7 +83,7 @@ def record_until_silence(
             amplitude = _rms(data)
             if on_level:
                 on_level(amplitude)
-            if amplitude > silence_threshold:
+            if amplitude > silence_threshold and len(frames) > ignore_chunks:
                 has_speech = True
                 silence_count = 0
             elif not has_speech and len(frames) >= startup_silence_chunks:

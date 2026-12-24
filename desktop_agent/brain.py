@@ -9,12 +9,15 @@ model switch, memory command, laptop action, window control, screen question, pl
 from __future__ import annotations
 
 import base64
+import ctypes
 import io
 import re
 import threading
 import time
+from pathlib import Path
 
 import httpx
+import psutil
 
 import actions
 import email_reader
@@ -32,7 +35,9 @@ HISTORY_IDLE_RESET_S = 5 * 60
 # 20 of 20 on harder questions where qwen3.5:2b got 16.) How to address the user comes from memory.
 PERSONA = (
     "You are Jarvis, a helpful assistant. Answer in one or two short sentences, using "
-    "digits for numbers. Never say you opened, found, sent or changed anything."
+    "digits for numbers. Never say you opened, found, sent or changed anything. "
+    "The user's words come from speech recognition, so some may be wrong: answer what they "
+    "most likely meant, and if you can't tell, ask them to say it again."
 )
 MAIL_PROMPT = (
     "You are Jarvis, a voice assistant. The user asked you to check their email for "
@@ -49,6 +54,13 @@ SUMMARY_PROMPT = (
 ABOUT_USER = re.compile(
     r"\b(who (am i|i am)|about me|know me|remember me|my|mine|myself|(am|do|did|have|should|was) i|"
     r"i (am|was|have|like|love|live|work|study|go))\b|\bi'(m|ve)\b",
+    re.I,
+)
+
+# Questions about the laptop's health; these get its live readings.
+ABOUT_LAPTOP = re.compile(
+    r"\b(memory (percent\w*|usage|use|full|high)|(using|out of|much|all|full|high) (\w+ )?memory|ram|cpu|processor|"
+    r"disk|storage|battery|(laptop|computer|pc)\b.*\b(slow|hot|lag\w*|doing|using))\b",
     re.I,
 )
 
@@ -125,6 +137,47 @@ def clock() -> str:
     return time.strftime("\n\nIt is now %A, %B %d, %Y, %I:%M %p on the user's laptop.")
 
 
+class _MemoryCounters(ctypes.Structure):  # Windows' PROCESS_MEMORY_COUNTERS
+    _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [
+        (n, ctypes.c_size_t) for n in ("peak_ws", "ws", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "private", "peak_private")]
+
+
+def memory_by_program() -> dict[str, int]:
+    """Bytes each program has claimed. psutil takes 4 s for this, and the working set misses AI models."""
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    used: dict[str, int] = {}
+    for p in psutil.process_iter(["name"]):
+        if not (handle := k.OpenProcess(0x1000, False, p.pid)):  # query only; system processes refuse
+            continue
+        m = _MemoryCounters(cb=ctypes.sizeof(_MemoryCounters))
+        if k.K32GetProcessMemoryInfo(ctypes.c_void_p(handle), ctypes.byref(m), m.cb):
+            name = (p.info["name"] or "unknown").removesuffix(".exe")
+            name = "Jarvis's own local AI model" if name == "llama-server" else name
+            used[name] = used.get(name, 0) + m.private
+        k.CloseHandle(ctypes.c_void_p(handle))
+    return used
+
+
+def laptop_status() -> str:
+    """Live memory, processor, disk and battery readings, and the programs using the most memory."""
+    top = sorted(memory_by_program().items(), key=lambda x: -x[1])[:5]
+    ram, battery = psutil.virtual_memory(), psutil.sensors_battery()
+    return (
+        f"\n\nThe user's laptop right now (here \"memory\" means RAM): memory {ram.percent:.0f}% used of "
+        f"{ram.total / 2**30:.0f} GB, processor {psutil.cpu_percent(0.2):.0f}%, "
+        f"disk {psutil.disk_usage(str(Path.home().anchor)).percent:.0f}% full"
+        + (f", battery {battery.percent:.0f}%" if battery else "")
+        + ". Most memory: " + ", ".join(f"{n} {b / 2**30:.1f} GB" for n, b in top)
+        + ". The question may give an older or misheard number; use these."
+    )
+
+
+def is_personal(text: str) -> bool:
+    """Questions about the user or their laptop: never for a model that may not see personal data."""
+    return bool(ABOUT_USER.search(text) or ABOUT_LAPTOP.search(text))
+
+
 def is_private(text: str) -> bool:
     """True for requests whose answers hold screen, email, file or memory content."""
     return bool(text.startswith("(about my screen)") or wants_screen(text) or parse_request(text)
@@ -183,10 +236,12 @@ class Brain:
                                             {"role": "assistant", "content": reply}])[-HISTORY_TURNS * 2 :]
             self.last_turn = time.time()
 
-    def system_prompt(self) -> str:
+    def system_prompt(self, text: str = "") -> str:
         prompt = PERSONA.format(address=self.memory.address)
         if known := self.memory.context():
             prompt += "\n\nWhat you know about the user:\n" + known
+        if ABOUT_LAPTOP.search(text):
+            prompt += laptop_status()
         return prompt + clock()  # last, so Ollama can reuse its work on the part above
 
     def shareable_history(self, model: models.Model, given: list[dict] | None) -> list[dict]:
@@ -208,7 +263,7 @@ class Brain:
         for m in self._history(given):
             if m["role"] == "user":
                 private = is_private(m["content"]) or (
-                    not model.personal and bool(ABOUT_USER.search(m["content"])))
+                    not model.personal and is_personal(m["content"]))
             if not private and m["content"].strip():
                 out.append({"role": m["role"], "content": m["content"]})
         return out
@@ -220,11 +275,11 @@ class Brain:
             self.last_model = model.key
             return self.chat_local(text, history)
         earlier = self.shareable_history(model, history)
-        if not model.personal and ABOUT_USER.search(text):
+        if not model.personal and is_personal(text):
             self.last_model = model.key
             return self.chat_local(text, history)
         try:
-            reply = models.ask(model, self.system_prompt() if model.personal else PERSONA + clock(),
+            reply = models.ask(model, self.system_prompt(text) if model.personal else PERSONA + clock(),
                                [*earlier, {"role": "user", "content": text}])
         except models.ModelError as e:
             self.last_model = models.LOCAL.key
@@ -239,7 +294,7 @@ class Brain:
             json={
                 "model": self.model,
                 "messages": [
-                    {"role": "system", "content": self.system_prompt()},
+                    {"role": "system", "content": self.system_prompt(text)},
                     *self._history(history),
                     {"role": "user", "content": text},
                 ],

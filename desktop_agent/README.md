@@ -6,6 +6,15 @@ Kokoro voice.
 
 ## Run
 
+Double-click **Jarvis** on the desktop. It starts the server and Jarvis Desktop without
+console windows, or brings the display to the front if Jarvis is already running.
+To put the icon there (again):
+`powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis.ps1 -Install`
+Errors are saved in `%USERPROFILE%\.openjarvis\logs`. Quitting from the tray icon leaves
+the server running for the phone.
+
+Or start the two parts by hand, to see their output:
+
 1. Start the server (if it is not already running):
    `powershell -ExecutionPolicy Bypass -File deploy\windows\jarvis-phone-server.ps1`
 2. Start Jarvis Desktop:

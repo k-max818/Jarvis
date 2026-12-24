@@ -29,7 +29,7 @@ import chat_models as models  # noqa: E402
 import hud  # noqa: E402
 import voiceprint  # noqa: E402
 import window_control  # noqa: E402
-from brain import Brain  # noqa: E402
+from brain import ABOUT_LAPTOP, Brain  # noqa: E402
 from jarvis_desktop import (  # noqa: E402
     CHUNK,
     KEY_FILE,
@@ -38,6 +38,7 @@ from jarvis_desktop import (  # noqa: E402
     for_speech,
     sentences,
     wants_screen,
+    without_wake_phrase,
 )
 
 
@@ -139,7 +140,7 @@ def check_models(agent: JarvisDesktop) -> None:
 
             models.ask = lambda m, system, msgs: sent.append((m.key, system, msgs)) or "cloud reply"
             agent.chat_local = lambda text, history=None: "local reply"
-            agent.system_prompt = lambda: "NOTES"
+            agent.system_prompt = lambda text="": "NOTES"
             phone = [{"role": "user", "content": "tell me a joke"}, {"role": "assistant", "content": "joke"},
                      {"role": "user", "content": "check my email"}, {"role": "assistant", "content": "SECRET"}]
             assert agent.chat("hi", phone) == "cloud reply"
@@ -152,7 +153,7 @@ def check_models(agent: JarvisDesktop) -> None:
 
             assert "It is now " in sent[-1][1]
             count = len(sent)
-            for q in ["Who am I?", "What do you know about me?", "What's my major?"]:
+            for q in ["Who am I?", "What do you know about me?", "What's my major?", "Why is the CPU so high?"]:
                 assert agent.chat(q, []) == "local reply" and len(sent) == count, q  # never sent to NVIDIA
             agent.chat("tell me a joke", [{"role": "user", "content": "Who am I?"}, {"role": "assistant", "content": "SECRET"}])
             assert "SECRET" not in str(sent[-1]) and len(sent) == count + 1, sent[-1]
@@ -167,6 +168,19 @@ def check_models(agent: JarvisDesktop) -> None:
         models.KEYS_FILE, models.ask, agent.chat_local = keys, ask, look_local
         agent.__dict__.pop("system_prompt", None)
     print("PASS  model switching (commands, keys, privacy, fallback)")
+
+
+def check_laptop_questions(agent: JarvisDesktop) -> None:
+    """Questions about the laptop get its live readings; others don't."""
+    for q in ["Why is my memory percentage at 96%", "What is using all the memory?", "How much RAM is free?",
+              "Why is my laptop so slow?", "How's the battery?"]:
+        assert ABOUT_LAPTOP.search(q), q
+    for q in ["What's a good memory trick?", "Tell me a joke", "Which laptop should I buy?"]:
+        assert not ABOUT_LAPTOP.search(q), q
+    t = time.time()
+    prompt = agent.system_prompt("Why is my memory so full? memory percentage")
+    assert "Most memory: " in prompt and "Most memory: " not in agent.system_prompt("Tell me a joke")
+    print(f"PASS  laptop questions get live readings ({time.time() - t:.1f}s)")
 
 
 def check_speaking() -> None:
@@ -457,6 +471,9 @@ def main() -> int:
     assert for_speech("**Hi** `there`") == "Hi there"
     assert sentences("Yes. It is 3.5 miles away. Shall I open the map for you?") == [
         "Yes. It is 3.5 miles away.", "Shall I open the map for you?"]
+    for heard, want in {"Hey Jarvis, open YouTube.": "open YouTube.", "Hey Travis why is it hot?": "why is it hot?",
+                        "Jarvis, stop": "stop", "Hey, Jarvis.": "", "Open Jarvis": "Open Jarvis"}.items():
+        assert without_wake_phrase(heard) == want, (heard, without_wake_phrase(heard))
     assert sentences("") == [] and sentences("No full stop") == ["No full stop"]
     check_speaking()
     for q in ["What's on my screen?", "whats this", "What does this error mean?", "Read this for me"]:
@@ -494,6 +511,7 @@ def main() -> int:
     ok &= bool(reply.strip())
     agent.history = []
     check_email_and_calls(agent)
+    check_laptop_questions(agent)
     check_models(agent)
     check_display(agent)
     check_window_control(agent)

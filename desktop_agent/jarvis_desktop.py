@@ -42,12 +42,16 @@ from brain import (  # noqa: F401  (re-exported for selftest)
     capture_screen_jpeg_b64,
     wants_screen,
 )
+from openjarvis.core.utils import run_at_full_speed
 from openjarvis.speech.voice_io import record_until_silence
 
 SAMPLE_RATE = 16000
 CHUNK = 1280  # 80 ms, the frame size openWakeWord expects
 WAKE_MODEL = "hey_jarvis"
 WAKE_AUDIO_CHUNKS = 19  # last ~1.5 s: "Hey Jarvis" itself
+CHIME_SECONDS = 0.6  # the chime plays over the start of the recording; it is not speech
+# Words Whisper should expect; without them it mishears "Jarvis" and laptop terms.
+HOTWORDS = "Jarvis, laptop, memory, RAM, CPU, battery, percent, email, Claude, Nemotron"
 KEY_FILE = Path.home() / ".openjarvis" / "api-key.txt"
 
 States = ("idle", "listening", "thinking", "speaking", "muted", "error")
@@ -66,6 +70,11 @@ def for_speech(text: str) -> str:
     """Markdown symbols read badly out loud."""
     text = re.sub(r"```.*?```", " code block ", text, flags=re.S)
     return re.sub(r"[*_#`>|]", "", text).strip()
+
+
+def without_wake_phrase(text: str) -> str:
+    """Drop the leading "Hey Jarvis", however it was heard ("Hey Travis")."""
+    return re.sub(r"^\W*(?:(?:hey|hi|hay)\W+\w+|jarvis)\b\W*", "", text, flags=re.I)
 
 
 def sentences(text: str) -> list[str]:
@@ -115,6 +124,7 @@ class JarvisDesktop(Brain):
         self.last_window = 0  # the last window in front that was not the display
         self._mic = (0.0, 0.0)  # (when, loudness 0-1)
         self._voice: tuple[float, np.ndarray] | None = None  # (start, loudness per 50 ms) while speaking
+        self.mic = None  # the open microphone, handed from the wake word to the recording
         self.wake_audio = np.zeros(0, dtype=np.float32)  # "Hey Jarvis" itself, for the voice check
 
     # -- state -------------------------------------------------------------
@@ -175,7 +185,9 @@ class JarvisDesktop(Brain):
     # -- server calls ------------------------------------------------------
     def transcribe(self, wav: bytes) -> str:
         r = self.http.post(
-            "/v1/speech/transcribe", files={"file": ("speech.wav", wav, "audio/wav")}
+            "/v1/speech/transcribe",
+            files={"file": ("speech.wav", wav, "audio/wav")},
+            data={"language": "en", "hotwords": HOTWORDS},
         )
         r.raise_for_status()
         return (r.json().get("text") or "").strip()
@@ -273,12 +285,16 @@ class JarvisDesktop(Brain):
 
     # -- main loop ---------------------------------------------------------
     def wait_for_wake_word(self) -> bool:
-        """Block until the wake word or the display's talk button. False if muted, stopping or typed to."""
+        """Block until the wake word or the display's talk button. False if muted, stopping or typed to.
+
+        On True the microphone stays open in self.mic, so words said right after
+        "Hey Jarvis" are not lost.
+        """
         self.wake.reset()
         recent: deque = deque(maxlen=WAKE_AUDIO_CHUNKS)
-        with sd.InputStream(
-            samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK
-        ) as stream:
+        stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK)
+        try:
+            stream.start()
             while not (self.stopping.is_set() or self.muted.is_set() or not self.typed.empty()):
                 chunk, _ = stream.read(CHUNK)
                 self.hear_level(float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))))
@@ -287,6 +303,7 @@ class JarvisDesktop(Brain):
                     self.talk_now.clear()
                     self.wake_audio = np.zeros(0, dtype=np.float32)
                     self.target_window = self.last_window
+                    self.mic = stream
                     return True
                 recent.append(chunk[:, 0])
                 score = self.wake.predict(chunk[:, 0])[WAKE_MODEL]
@@ -295,17 +312,28 @@ class JarvisDesktop(Brain):
                     # Before the chime or anything else can take focus: this is the window to control.
                     self.target_window = self.last_window
                     threading.Thread(target=self.on_wake, daemon=True).start()
+                    self.mic = stream
                     return True
+        finally:
+            if self.mic is not stream:
+                stream.close()
         return False
 
     def handle_request(self) -> None:
+        mic, self.mic = self.mic, None
         self.set_state("listening", "go ahead")
-        tone([660, 880])
-        wav = self.record()
+        threading.Thread(target=tone, args=([660, 880],), daemon=True).start()
+        wav = self.record(stream=mic, ignore_seconds=CHIME_SECONDS)
         if self.muted.is_set() or not self.is_my_voice(wav):
             return
         self.set_state("thinking", "transcribing")
-        text = self.transcribe(wav)
+        if len(self.wake_audio):
+            # The detector fires a moment late, so the first word can be in the wake audio.
+            clip = io.BytesIO()
+            sf.write(clip, np.concatenate([self.wake_audio, voiceprint.wav_to_pcm(wav)]), SAMPLE_RATE, "PCM_16", format="WAV")
+            text = without_wake_phrase(self.transcribe(clip.getvalue()))
+        else:
+            text = self.transcribe(wav)
         if not text:
             self.set_state("idle", "heard nothing")
             return
@@ -522,7 +550,9 @@ def already_running() -> bool:
 
 def main() -> None:
     if already_running():
+        hud.Hud(None).open()
         raise SystemExit("Jarvis Desktop is already running (check the tray icon). Quit it before starting another.")
+    run_at_full_speed()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="qwen3-vl:4b-instruct")

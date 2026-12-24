@@ -214,6 +214,9 @@ def serve(
     agent_name: str | None,
 ) -> None:
     """Start the OpenAI-compatible API server."""
+    from openjarvis.core.utils import run_at_full_speed
+
+    run_at_full_speed()
     print_banner(quiet=(ctx.obj or {}).get("quiet", False))
     console = Console(stderr=True)
 
