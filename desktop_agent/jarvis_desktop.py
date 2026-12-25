@@ -467,6 +467,8 @@ def run_with_tray(agent: JarvisDesktop, display: hud.Hud | None) -> None:
         agent.stopping.set()
         agent.hush.set()
         sd.stop()
+        if display:
+            display.close_orbs()
         icon_.stop()
 
     def model_item(m: models.Model):
@@ -550,7 +552,7 @@ def already_running() -> bool:
 
 def main() -> None:
     if already_running():
-        hud.Hud(None).open()
+        hud.Hud(None).open_display()
         raise SystemExit("Jarvis Desktop is already running (check the tray icon). Quit it before starting another.")
     run_at_full_speed()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

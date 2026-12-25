@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 import webbrowser
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -27,14 +28,39 @@ from memory import Memory, about_me
 
 PORT = 8010
 TITLE = "Jarvis display"  # also how Jarvis Desktop recognises this window
+EDGE = Path(os.environ.get("ProgramFiles(x86)", "")) / r"Microsoft\Edge\Application\msedge.exe"
 PAGE = Path(__file__).with_name("hud.html")
+ORB_TITLE = TITLE + " orb "  # plus a number, one per extra monitor
 MAX_BODY = 10_000
+user32 = ctypes.WinDLL("user32")
+user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.FindWindowW.restype = user32.MonitorFromWindow.restype = ctypes.c_void_p
+
+
+def extra_monitors() -> list[tuple[int, int, int, int]]:
+    """(left, top, right, bottom) in real pixels of every monitor except the main one."""
+    found: list[tuple[int, int, int, int]] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), ctypes.c_ssize_t)
+    def add(_monitor, _dc, r, _data):
+        found.append((r.contents.left, r.contents.top, r.contents.right, r.contents.bottom))
+        return 1
+
+    before = user32.SetThreadDpiAwarenessContext(-4)  # per monitor, so scaling doesn't change the numbers
+    try:
+        user32.EnumDisplayMonitors(None, None, add, 0)
+    finally:
+        user32.SetThreadDpiAwarenessContext(before)
+    return sorted(r for r in found if r[:2] != (0, 0))  # Windows puts the main monitor at 0, 0
 
 
 class Hud:
     def __init__(self, agent, port: int = PORT) -> None:
         self.agent = agent
         self.port = port
+        self.monitors: list[tuple[int, int, int, int]] = []  # the ones showing an orb
+        self.orb_lock = threading.Lock()
         self.slow: dict = {"system": {}, "links": [], "know": {}}
 
     # -- data --------------------------------------------------------------
@@ -78,6 +104,8 @@ class Hud:
         while not self.agent.stopping.is_set():
             try:
                 self.refresh()
+                if extra_monitors() != self.monitors:  # one was plugged in or unplugged
+                    self.show_orbs()
             except Exception as e:  # a half-written file must not end the updates
                 print(f"  display update failed: {e!r}", flush=True)
             time.sleep(4)
@@ -137,7 +165,7 @@ class Hud:
             def do_GET(self):
                 if self.headers.get("Host") not in hosts:
                     return self.reply(403, b"{}")
-                if self.path == "/":
+                if self.path in ("/", "/orb"):
                     return self.reply(200, PAGE.read_bytes(), "text/html")
                 if self.path == "/state":
                     return self.reply(200, json.dumps(hud.state()).encode())
@@ -174,7 +202,83 @@ class Hud:
         threading.Thread(target=self.keep_fresh, daemon=True).start()
         return True
 
+    # -- the orb on every other monitor ----------------------------------------
+    def close_orbs(self) -> None:
+        """Windows moves the windows of an unplugged monitor onto the ones left, so close them."""
+        for n in range(1, 10):
+            if hwnd := user32.FindWindowW(None, f"{ORB_TITLE}{n}"):
+                user32.PostMessageW(ctypes.c_void_p(hwnd), 0x10, 0, 0)  # WM_CLOSE
+
+    def show_orbs(self) -> None:
+        """One full-screen orb per extra monitor, above other windows but without taking the keyboard."""
+        with self.orb_lock:
+            monitors = extra_monitors()
+            if monitors != self.monitors:
+                self.close_orbs()
+                time.sleep(0.5)
+                self.monitors = monitors
+            for n, rect in enumerate(monitors, 1):
+                try:
+                    self.show_orb(n, rect)
+                except LookupError as e:  # Windows can refuse to bring it forward
+                    print(f"  {e}", flush=True)
+
+    def show_orb(self, n: int, rect: tuple[int, int, int, int]) -> None:
+        title, front = f"{ORB_TITLE}{n}", window_control.foreground_window()
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            if not EDGE.is_file():
+                return
+            subprocess.Popen([str(EDGE), f"--app=http://127.0.0.1:{self.port}/orb#{n}"])
+            for _ in range(100):
+                time.sleep(0.1)
+                if hwnd := user32.FindWindowW(None, title):
+                    break
+            else:
+                print(f"  the orb for monitor {n + 1} did not open", flush=True)
+                return
+        h, (left, top, right, bottom) = ctypes.c_void_p(hwnd), rect
+        before = user32.SetThreadDpiAwarenessContext(-4)
+        try:
+            size = wintypes.RECT()
+
+            def fills(seconds: float) -> bool:
+                end = time.monotonic() + seconds
+                while True:
+                    user32.GetWindowRect(h, ctypes.byref(size))
+                    now = (size.left, size.top, size.right, size.bottom)
+                    if all(abs(a - b) <= 2 for a, b in zip(now, rect)):  # Edge restores 1 pixel short
+                        return True
+                    if time.monotonic() > end:
+                        return False
+                    time.sleep(0.1)
+
+            if user32.IsIconic(h):
+                user32.ShowWindow(h, 9)  # restore
+            if not fills(1):
+                user32.ShowWindow(h, 4)  # out of maximized, so it can move
+                # Inside the monitor first: Edge goes full screen on the monitor it is on.
+                user32.SetWindowPos(h, None, left + 50, top + 50, (right - left) // 2, (bottom - top) // 2, 0x14)
+                time.sleep(0.3)
+                for _ in range(2):  # Edge ignores the key while it is still loading
+                    window_control.bring_to_front(hwnd)
+                    window_control._send([(0x7A, 0, 0), (0x7A, 0, window_control._KEYUP)])  # F11
+                    if fills(4):
+                        break
+                else:
+                    print(f"  the orb for monitor {n + 1} would not go full screen", flush=True)
+            if front and window_control.foreground_window() == hwnd:
+                user32.SetForegroundWindow(ctypes.c_void_p(front))  # keep typing where the user was
+            for layer in (-1, -2):  # to the top, then not pinned there
+                user32.SetWindowPos(h, ctypes.c_void_p(layer), 0, 0, 0, 0, 0x13)
+        finally:
+            user32.SetThreadDpiAwarenessContext(before)
+
     def open(self) -> None:
+        self.open_display()
+        self.show_orbs()
+
+    def open_display(self) -> None:
         """Open as its own app window in Edge, or in the default browser without Edge."""
         # A window left from before a restart reconnects by itself, so reuse it.
         if hwnd := ctypes.windll.user32.FindWindowW(None, TITLE):
@@ -186,8 +290,7 @@ class Hud:
                 print(f"  {e}", flush=True)
             return
         url = f"http://127.0.0.1:{self.port}/"
-        edge = Path(os.environ.get("ProgramFiles(x86)", "")) / r"Microsoft\Edge\Application\msedge.exe"
-        if edge.is_file():
-            subprocess.Popen([str(edge), f"--app={url}", "--start-maximized"])
+        if EDGE.is_file():
+            subprocess.Popen([str(EDGE), f"--app={url}", "--start-maximized"])
         else:
             webbrowser.open(url)

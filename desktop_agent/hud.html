@@ -76,6 +76,10 @@ form #send{background:var(--cyan);color:#05222d}form #send:hover{background:#8bd
   header{grid-template-columns:1fr auto;gap:12px}#brand{flex-wrap:wrap}#tools{grid-column:1/-1;justify-self:start}#clock,#date{text-align:right}
   main{order:1}footer{order:2}aside{order:3;overflow:visible}#orb{flex:none;height:44vh}form,#chat{width:100%}}
 @media(max-height:780px) and (min-width:981px){aside{gap:10px}aside section{padding:11px 18px}h2{margin-bottom:5px}.row{padding:3px 0}#system .row{padding:1px 0 3px}.bar{margin-bottom:5px}#chat{max-height:130px}}
+/* /orb: only the sphere, filling another monitor edge to edge */
+body.orb{display:block;padding:0;overflow:hidden;background:radial-gradient(circle,#0c313b 0,#071a20 42%,#03090b 80%)}
+body.orb :is(header,aside,footer,#now,#hint,#chat){display:none}
+body.orb main{height:100%}body.orb #orb{height:100%;min-height:0;border-radius:0}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -113,6 +117,8 @@ form #send{background:var(--cyan);color:#05222d}form #send:hover{background:#8bd
 <template id="empty"><li class="none"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Nothing yet this session</li></template>
 <script>
 {
+const orbOnly=location.pathname==='/orb';
+if(orbOnly){document.body.className='orb';document.title='Jarvis display orb '+location.hash.slice(1)}
 const $=id=>document.getElementById(id);
 const COLORS={idle:'#4fd8eb',listening:'#4aa8ff',thinking:'#9c95ff',speaking:'#d09bff',muted:'#7d8f96',error:'#ff7a66',offline:'#7d8f96'};
 const WORDS={idle:'Standing by',listening:'Listening',thinking:'Thinking',speaking:'Speaking',muted:'Muted',error:'Something went wrong',offline:'Jarvis Desktop is not running'};
@@ -196,7 +202,7 @@ function frame(now){
   level+=((s.level||0)-level)*Math.min(1,dt*10);
   if(!still.matches)spin+=dt*({thinking:1.1,speaking:.45,listening:.3,muted:.04,offline:0}[s.state]??.16);
   g.clearRect(0,0,W,H);
-  const cx=W/2,cy=H/2,R=Math.min(W,H)*.49,ball=R*.76,tilt=.38;
+  const cx=W/2,cy=H/2,R=Math.min(W,H)*(orbOnly?.5:.49)-(orbOnly?1:0),ball=R*.76,tilt=.38;
   const halo=g.createRadialGradient(cx,cy,0,cx,cy,R);halo.addColorStop(0,ink(.34+level*.3));halo.addColorStop(.7,ink(.05));halo.addColorStop(1,ink(0));
   g.fillStyle=halo;g.beginPath();g.arc(cx,cy,R,0,7);g.fill();
   const sec=new Date().getSeconds();

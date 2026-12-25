@@ -221,7 +221,7 @@ def check_display(agent: JarvisDesktop) -> None:
     web = httpx.Client(base_url="http://127.0.0.1:8012")
     ours = {"X-Jarvis": "1"}
     try:
-        assert "Jarvis display" in web.get("/").text
+        assert "Jarvis display" in web.get("/").text and web.get("/orb").status_code == 200
         state = web.get("/state").json()
         assert [m["key"] for m in state["models"]] == ["local", "claude", "nvidia", "lightning"] and state["links"][0]["ok"]
         assert "KEY" not in web.get("/state").text and "sk-ant" not in web.get("/state").text
@@ -236,6 +236,18 @@ def check_display(agent: JarvisDesktop) -> None:
         agent.talk_now.clear()
         display.server.shutdown()
         display.server.server_close()
+    # Extra monitors: opened once each, redone when one is plugged in or unplugged.
+    shown, closed, real = [], [], hud.extra_monitors
+    display.show_orb, display.close_orbs = lambda n, rect: shown.append((n, rect)), lambda: closed.append(1)
+    left, right = (-2560, 0, 0, 1440), (1920, 0, 3840, 1080)
+    try:
+        for now, want, closes in [([left, right], [(1, left), (2, right)], 1), ([left, right], [(1, left), (2, right)], 1), ([right], [(1, right)], 2), ([], [], 3)]:
+            hud.extra_monitors = lambda now=now: now
+            shown.clear()
+            display.show_orbs()
+            assert shown == want and len(closed) == closes, (now, shown, closed)
+    finally:
+        hud.extra_monitors = real
     agent.muted.set()  # typed requests are answered on screen, silently, while muted
     agent.answer("what model are you using?")
     agent.muted.clear()

@@ -37,6 +37,10 @@ to stop Jarvis talking. You can also type, even while muted. Close it any time;
 "Hey Jarvis" or the tray icon's **Open display** brings it to the front again. It is served on
 `127.0.0.1:8010`, so only this laptop can open it.
 
+With more monitors connected, each one except the main monitor shows just the orb, filling
+the whole screen. They open and close as monitors are plugged in and unplugged, and come
+forward on "Hey Jarvis". Close one with Alt+F4; it comes back the next time Jarvis wakes.
+
 Right-click the icon to **Mute** (stops listening and cuts Jarvis off) or **Quit**.
 Only one copy runs at a time; starting a second one just tells you the first
 is already running.
